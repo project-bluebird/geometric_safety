@@ -117,30 +117,23 @@ def test_numerical_domain_retains_guard_resolution() -> None:
     assert not ra._geometry_within_numerical_domain(np.array([0.75 * limit, 0.0]), 0.5 * limit, 1.0)
 
 
-@pytest.mark.parametrize(("travel_allowance", "expected"), [(125.0, "unresolved"), (155.0, "certified_safe")])
-def test_turn_domain_includes_the_enlarged_speed_hull(travel_allowance: float, expected: str) -> None:
-    # The declared pair travels at most 100 m in one second. A's shared
-    # half-width adds 50 m to B's maximum travel in the base calculation.
+@pytest.mark.parametrize("travel_allowance", [99.0, 100.0, 125.0])
+def test_turn_domain_uses_the_declared_maximum_travel(travel_allowance: float) -> None:
+    # The turning aircraft travels at most 100 m. Its speed range cannot
+    # introduce any travel for the stationary aircraft.
     a = HeadingMotion(
         heading0_deg=0.0, target_heading_deg=45.0, turn_rate_deg_s=3.0, speed_min_mps=0.0, speed_max_mps=100.0
     )
-    result = certify_heading_separation(
-        (0.0, ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance),
-        a,
-        _stationary(),
-        separation_threshold_m=9260.0,
-        horizon_s=1.0,
-    )
-    assert result.status == expected
-    if expected == "unresolved":
-        assert result.reason == "enlarged speed hull exceeds numerical range"
+    gap = ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance
+    result = certify_heading_separation((0.0, gap), a, _stationary(), separation_threshold_m=9260.0, horizon_s=1.0)
+    if travel_allowance < 100.0:
+        assert result.status == "unresolved"
+        assert result.reason == "geometry or envelope exceeds numerical range"
         assert result.base_min_distance_m is None
     else:
-        # A can stay still while the enlarged B interval admits 50 m/s north.
-        assert result.base_closest_time_s == 1.0
-        assert result.base_min_distance_m == pytest.approx(
-            ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance - 50.0, abs=1e-8
-        )
+        assert result.status == "certified_safe"
+        assert result.base_closest_time_s == 0.0
+        assert result.base_min_distance_m == pytest.approx(gap, abs=1e-8)
 
 
 @pytest.mark.parametrize("outside", [False, True])

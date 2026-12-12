@@ -82,8 +82,11 @@ The fixed-time position for a constant speed is linear in that speed. The
 two independent speed intervals therefore give an exact relative-position
 convex hull at each time for the constant-speed model. The turn-aware core
 tests separation between those times using scalar and directional bounds,
-subdividing intervals when necessary. An interval that remains unresolved at
-the stopping width prevents acceptance.
+subdividing intervals when necessary. A turning encounter can require a
+different separating direction near the closest approach. The heading
+interface allows up to 16 additional bisections of intervals three seconds
+or shorter, shared across the whole query. This limits the work spent on
+close encounters. Every interval still requires a separation bound.
 
 To cover varying speed, the heading interface compares each profile at time
 `t` with its mean speed over `[0, t]`. That mean lies inside the declared
@@ -91,46 +94,113 @@ interval, so the corresponding constant-speed position is already covered
 by the hull. A deviation envelope bounds the difference between the two
 positions.
 
-For speed-interval width `rho`, turn-rate magnitude `omega` in radians per
-second and elapsed turn angle `theta` in radians, the position envelope is
+### Bounding the displacement error
 
-```text
-E(t) = 4 rho / omega * (1 - cos(theta / 2))
-```
+Consider one aircraft over a time `t > 0`. Let `v` denote its speed, `u` its
+unit heading vector, and `rho` the difference between its maximum and
+minimum speeds. Subtracting the displacement at the mean speed gives
 
-The elapsed angle stops increasing when the turn ends. Subtracting the final
-heading direction from the displacement integral makes the speed-variation
-term vanish during the continuation. The envelope therefore stops growing
-after the turn, even if speed continues to vary. It is zero for straight
-flight, a zero-width speed interval or a zero-length horizon. The
-implementation uses an equivalent expression that avoids cancellation for
-small angles.
+$$
+\int_0^t (v(s)-\bar v)u(s)\,ds =
+\frac{1}{t} \int_0^t \int_0^s
+(v(s)-v(r))(u(s)-u(r))\,dr\,ds .
+$$
 
-For a turn, the heading interface adds the maximum of each aircraft's
-envelope over the horizon to the separation threshold. The initial check
-uses a common speed allowance in knots, rounded outwards to cover both
-declared intervals. This can widen the narrower interval. Both steps
-preserve enclosure but can prevent certification. Straight queries use
-the two declared intervals directly.
+Expanding the product and using symmetry gives the identity. It is useful
+because the speed difference is at most `rho`, and times on the same
+straight leg contribute nothing.
 
-When the initial check cannot certify a turn, the solver can sometimes
-rule out further refinement. At the closest sampled time it checks the
-four combinations of the aircraft's declared minimum and maximum speeds.
-Each pair describes an admissible constant-speed trajectory. If any pair
-comes closer than the required distance, the solver returns `unresolved`.
+Let `a` be the time spent turning by time `t`, with turn rate `omega` in
+radians per second and sweep `theta = omega a`. For two times within the
+turn the distance between the unit vectors is at most the arc length
+`omega (s - r)`. Integrating this bound over `0 ≤ r ≤ s ≤ a` gives
+`omega a³ / 6`. When only the earlier time lies in the turn, the distance
+is the chord `2 sin(omega (a - r) / 2)`. Its integral over
+`0 ≤ r ≤ a ≤ s ≤ t` is `4 (t - a) (1 - cos(theta / 2)) / omega`.
 
-Otherwise the solver checks projections of the speed-profile set directly.
-For each candidate direction, it takes the speed at every instant that
-minimises relative displacement along that direction. The resulting integral
-covers every admissible speed profile, including variation after the turn.
-Bounds on its derivative give a lower bound over a time interval.
-Subdivision allows different separating directions over different intervals.
-Acceptance requires coverage of the whole lateral horizon. An exhausted
-search remains unresolved.
+Multiplying the sum by `rho / t` gives a displacement bound in metres.
+The implementation uses the equivalent expression below to avoid
+cancellation for small sweeps. Here `f = a / t` and `sinc(x) = sin(x) / x`,
+with `sinc(0) = 1`.
 
-Candidate directions include perpendiculars to both final tracks. Along such a direction, an aircraft's speed variation no longer affects its projection once its turn ends. The bound still includes the preceding turn and the other aircraft's motion.
+$$
+E(t) = \frac{\rho a\theta}{2}
+\left(\frac{f}{3} + (1-f)\operatorname{sinc}^2(\theta/4)\right).
+$$
 
-This refinement retains each aircraft's own speed interval and avoids the mean-speed deviation envelope. It still includes the declared position, velocity and heading errors, using their maximum displacement allowance over the lateral horizon. The first enclosure check remains a fast path, and its accepted results return directly. Straight motion already has exact-real bounded-speed geometry and needs no refinement. Callers use the same functions and motion declarations for both calculations.
+During the turn this reduces to `rho omega t² / 6`. After the turn,
+`a` and `theta` are fixed and `f` decreases. The bound continues to
+grow because for a shortest turn `sinc²(theta / 4) ≥ 8 / π² > 1/3`.
+The horizon value therefore covers every earlier time. The bound is zero
+for straight flight, a single allowed speed or a zero-length horizon.
+
+### Checking the whole horizon
+
+Write $H(t)$ for the relative-position hull obtained from the two
+constant-speed intervals. At any time $t \le T$, the two mean speeds give a
+point in $H(t)$, even though these means can change with $t$. By the triangle
+inequality, the actual relative position $r(t)$ satisfies
+
+$$
+\|r(t)\| \ge \operatorname{dist}(0,H(t)) - E_A(T) - E_B(T) - P(T),
+$$
+
+where $P(T)$ covers the [additional errors](#deviation-bounds). This is why
+the first check adds both displacement bounds and the error allowance to
+the required separation. It must bound the hull distance throughout the
+horizon.
+
+If the smallest sampled distance falls below the caller's requested
+separation, the solver checks the four combinations of minimum and maximum
+speeds at that time. Each pair describes an admissible constant-speed
+trajectory. If any pair comes closer than the requested distance, the
+solver returns `unresolved`. This check matters because a numerical fallback
+can enclose the hull in a rectangle whose closest point is unreachable.
+
+### Direct projection of varying speeds
+
+For an inconclusive turn, a second check can avoid the mean-speed allowance.
+Fix a unit direction $n$ and write $g_i(s)=n\cdot u_i(s)$ for each aircraft's
+projected heading. With speed limits $L_i,U_i$, define
+
+$$
+m_i(x)=\min(L_i x,U_i x),\qquad M_i(x)=\max(L_i x,U_i x).
+$$
+
+Before additional errors, the smallest attainable projection of A minus B is
+
+$$
+q_n(t)=n\cdot r_0+\int_0^t
+\big[m_A(g_A(s))-M_B(g_B(s))\big]\,ds.
+$$
+
+The speed choices are independent. A takes its lower speed when its
+projection is positive and its upper speed when negative. B does the
+opposite. These choices attain the minimum because the model permits
+measurable speed changes. During the turn each projected heading is
+sinusoidal, so the integral can be split at its zeros. After the turn the
+integrand for that aircraft is constant.
+
+On $[a,b]$, suppose $\ell_i \le g_i(s) \le h_i$. Both speed functions
+above are nondecreasing because the speeds are nonnegative. Hence
+$v_-=m_A(\ell_A)-M_B(h_B)$ and $v_+=m_A(h_A)-M_B(\ell_B)$ bound the
+derivative of $q_n$ from below and above. Integrating from each end gives
+
+$$
+q_n(t)\ge\max\{q_n(a)+v_-(t-a),\ q_n(b)-v_+(b-t)\}.
+$$
+
+The minimum of the right-hand side occurs at an endpoint or where the
+lines intersect inside the interval. Since $\|r(t)\|\ge n\cdot r(t)$,
+subtracting $P(T)$ from this minimum gives a lower bound on separation.
+Speed variation is already included in the integral.
+
+The solver tries directions from the constant-speed hull and perpendiculars
+to both final tracks. A perpendicular removes that aircraft's speed
+uncertainty from the straight continuation while retaining the preceding
+turn. Different intervals can use different directions. Acceptance requires
+coverage of the entire lateral horizon. An exhausted search remains unresolved.
+
 
 ## Deviation bounds
 

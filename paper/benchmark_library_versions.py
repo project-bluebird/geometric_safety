@@ -60,6 +60,8 @@ from paper.isolated_worker import worker_command
 if TYPE_CHECKING:
     from geometric_safety.heading import HeadingMotion
 
+    type LegacySpeedBounds = Callable[[HeadingMotion, HeadingMotion], tuple[float, float, float] | None]
+
 type FloatArray = NDArray[np.float64]
 
 OLD_REVISION = "9b7869d363286e69aa45471c11d13b83861320e9"
@@ -421,10 +423,13 @@ def api_methods(case: Case) -> tuple[dict[str, Callable[[], bool]], float]:
     else:
         # Earlier heading implementations passed the enlarged intervals to
         # the knot-based solver. Keep that measurement for archived packages.
+        legacy_bounds: LegacySpeedBounds | None = vars(heading).get("_enclosing_common_speed_bounds_kt")
+        if legacy_bounds is None:
+            raise RuntimeError("The selected heading implementation has no supported first-pass solver")
         inflation = heading.certify_heading_separation(
             position, a, b, separation_threshold_m=case.threshold, horizon_s=case.horizon
         ).inflation_m
-        bounds = heading._enclosing_common_speed_bounds_kt(a, b)
+        bounds = legacy_bounds(a, b)
         if bounds is None:
             raise AssertionError("Benchmark intervals cannot be enclosed")
         p = case.packed()
@@ -910,8 +915,8 @@ def run(args: BenchmarkOptions) -> None:
                     "Old and repaired cores assume horizon-constant speeds through turns. "
                     "The interface covers arbitrary bounded speed profiles. Zero-width cases remove that distinction. "
                     "interface_core_only measures the initial enclosure check with the threshold already inflated. "
-                    "The prepared turn solver includes speed-interval enlargement. Earlier versions use the knot "
-                    "solver with precomputed intervals. The full interface may also run speed-profile refinement."
+                    "It uses prepared motions or precomputed knot intervals, depending on the package. "
+                    "The full interface may also run speed-profile refinement."
                 ),
                 "limitations": (
                     "Synthetic inputs, one shared host and one pinned CPU. No real-time bound or operational traffic "

@@ -4,17 +4,12 @@ The nominal law is one immediate, fixed-rate shortest turn, followed by its targ
 heading. Speeds may be any measurable profiles inside the declared intervals.
 Coordinates are Cartesian east/north metres, headings are clockwise from north.
 
-At each time, replace each speed profile by its mean over [0, t]. The resulting
-constant-speed position belongs to the existing fixed-time reachable hull. With
-rho = U - L, angular rate magnitude omega in radians/s, and elapsed shortest-turn
-sweep theta in radians, its position error is at most
-4 * rho / omega * (1 - cos(theta / 2)). Indeed, subtracting the final
-direction makes the integrand vanish after the turn, and integrating the direction
-chord bound gives this expression. The mean can change with t; inclusion is
-pointwise. This module freezes each envelope at its horizon maximum and adds
-explicit position, velocity and heading-deviation bounds by triangle inequality.
-Further refinement directly bounds speed-profile projections along separating
-directions, retaining the same additional deviation bounds.
+At each time, the mean speed of each aircraft lies in its declared interval.
+The constant-speed hull therefore contains the displacement at those means.
+A displacement allowance covers the difference between that approximation
+and the actual speed profiles. A separate refinement bounds speed-profile
+projections directly. Both checks include the declared position, velocity
+and heading errors. See docs/motion-models.md for the enclosure derivation.
 
 The executed relative velocity must admit the decomposition
 s_A(t) u(psi_A(t) + delta_A(t)) - s_B(t) u(psi_B(t) + delta_B(t)) + e(t).
@@ -37,7 +32,7 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
-from geometric_safety._motion import Motion, motion_from_knots, motion_from_mps
+from geometric_safety._motion import Motion, motion_from_mps
 from geometric_safety._speed_profiles import certify_speed_profiles
 from geometric_safety.relevant_aircraft import (
     DIAGNOSTIC_INTERVAL_BOUND,
@@ -54,7 +49,11 @@ from geometric_safety.relevant_aircraft import (
     _straight_displacement_hull,
     _straight_hull_projection_interval,
 )
-from geometric_safety.util import KT_TO_MPS, heading_diff, speed_bounds_mps
+from geometric_safety.util import heading_diff
+
+# Even a short interval can require different separating directions.
+# Share the extra bisections across the query to limit the cost of close passes.
+TURN_EXTRA_SPLITS = 16
 
 # Matches the exclusion band used to validate the profile refinement.
 # It is additional required clearance, not a proved bound on rounding error.
@@ -225,8 +224,11 @@ def _mean_speed_envelope_m(motion: Motion, horizon_s: float) -> float:
     theta = abs(motion.turn.rate_deg_s) * active_time * (math.pi / 180.0)
     quarter_theta = 0.25 * theta
     sinc = math.sin(quarter_theta) / quarter_theta if quarter_theta != 0.0 else 1.0
-    # Equivalent to 8*rho/omega*sin(theta/4)^2, without dividing by tiny omega.
-    return (rho * active_time) * (0.5 * theta * sinc * sinc)
+    # Split pairs of times according to whether both fall in the turn
+    # or the later time falls on the straight continuation. The first
+    # term uses the arc length, the second the chord to the final heading.
+    fraction = active_time / horizon_s
+    return (rho * active_time) * (0.5 * theta) * (fraction / 3.0 + (1.0 - fraction) * sinc * sinc)
 
 
 def _heading_error_m(motion: HeadingMotion, horizon_s: float) -> float:
@@ -237,36 +239,6 @@ def _heading_error_m(motion: HeadingMotion, horizon_s: float) -> float:
 
 
 @numba.njit(cache=True, fastmath=False)
-def _centre_and_width_kt(lower_mps: float, upper_mps: float) -> tuple[float, float]:
-    centre = (lower_mps * 0.5 + upper_mps * 0.5) / KT_TO_MPS
-    lower = math.nextafter(lower_mps / KT_TO_MPS, -math.inf) if lower_mps > 0.0 else 0.0
-    upper = math.nextafter(upper_mps / KT_TO_MPS, math.inf) if upper_mps > 0.0 else 0.0
-    return centre, max(centre - lower, upper - centre)
-
-
-@numba.njit(cache=True, fastmath=False)
-def _common_speed_bounds_kt(
-    a_min: float, a_max: float, b_min: float, b_max: float
-) -> tuple[float, float, float] | None:
-    """Round outwards until the reconstructed m/s intervals enclose both inputs."""
-    a, width_a = _centre_and_width_kt(a_min, a_max)
-    b, width_b = _centre_and_width_kt(b_min, b_max)
-    half_width = max(width_a, width_b)
-    for _ in range(64):
-        a_lo, a_hi = speed_bounds_mps(a, half_width)
-        b_lo, b_hi = speed_bounds_mps(b, half_width)
-        if a_lo <= a_min and a_hi >= a_max and b_lo <= b_min and b_hi >= b_max:
-            return a, b, half_width
-        half_width = math.nextafter(half_width, math.inf)
-    return None
-
-
-def _enclosing_common_speed_bounds_kt(a: HeadingMotion, b: HeadingMotion) -> tuple[float, float, float] | None:
-    """The common half-width can enlarge the narrower interval in the base hull."""
-    return _common_speed_bounds_kt(a.speed_min_mps, a.speed_max_mps, b.speed_min_mps, b.speed_max_mps)
-
-
-@numba.njit(cache=True, fastmath=False)
 def _base_turn_query(
     relative_position: NDArray[np.float64],
     a: Motion,
@@ -274,24 +246,12 @@ def _base_turn_query(
     threshold: float,
     horizon_s: float,
     diagnostic_out: NDArray[np.float64],
-) -> tuple[bool, float, float] | None:
-    """Enlarge just the base speed hull, preserving the two prepared turns."""
-    bounds = _common_speed_bounds_kt(a.min_mps, a.max_mps, b.min_mps, b.max_mps)
-    if bounds is None:
-        return None
-    centre_a, centre_b, width = bounds
-    base_a = motion_from_knots(a.turn, centre_a, width)
-    base_b = motion_from_knots(b.turn, centre_b, width)
-    if max(base_a.max_mps, base_b.max_mps) > NUMERICAL_SCALAR_LIMIT or not _geometry_within_numerical_domain(
-        relative_position, (base_a.max_mps + base_b.max_mps) * horizon_s, threshold
-    ):
-        return None
-    if max(centre_a, centre_b, width) > NUMERICAL_SCALAR_LIMIT:
-        return False, math.nan, math.nan
+) -> tuple[bool, float, float]:
+    """Check the constant-speed hull with the full displacement allowance."""
     return _solve_turns(
         rel_pos0=relative_position,
-        a=base_a,
-        b=base_b,
+        a=a,
+        b=b,
         separation_threshold_m=threshold,
         projection_time_s=horizon_s,
         use_interval_local_lipschitz=TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
@@ -299,6 +259,7 @@ def _base_turn_query(
         min_cert_interval_s=TURN_TIME_CERT_MIN_INTERVAL_S,
         directional_mode=2,
         diagnostic_out=diagnostic_out,
+        extra_splits=TURN_EXTRA_SPLITS,
     )
 
 
@@ -400,8 +361,6 @@ def _certify_heading_separation(
         if prepared_a.turn.angle_deg != 0.0 or prepared_b.turn.angle_deg != 0.0:
             motions = (prepared_a, prepared_b)
 
-    # Only the base hull uses a common speed allowance. The mean-speed
-    # envelope and profile checks use the two declared intervals.
     position_errors = (relative_position_error_m, relative_velocity_error_mps * horizon_s)
     heading_errors = (_heading_error_m(a, horizon_s), _heading_error_m(b, horizon_s))
     speed_errors = (
@@ -430,10 +389,9 @@ def _certify_heading_separation(
         base_closest_time = float(closest_time)
     else:
         diagnostic_out = np.array((DIAGNOSTIC_UNAVAILABLE, math.nan, math.nan), dtype=np.float64)
-        base = _base_turn_query(relative_position, motions[0], motions[1], threshold, horizon_s, diagnostic_out)
-        if base is None:
-            return HeadingAssuranceResult("unresolved", "enlarged speed hull exceeds numerical range", inflation)
-        safe, distance, closest_time = base
+        safe, distance, closest_time = _base_turn_query(
+            relative_position, motions[0], motions[1], threshold, horizon_s, diagnostic_out
+        )
         if diagnostic_out[0] == DIAGNOSTIC_INTERVAL_BOUND:
             diagnostic_kind = "interval_bound"
             bound_interval = (float(diagnostic_out[1]), float(diagnostic_out[2]))
@@ -466,9 +424,8 @@ def _certify_heading_separation(
     # with a larger clearance requirement cannot add a straight acceptance.
     if safe or motions is None:
         return result
-    # The base hull may include speeds outside the declared intervals.
-    # Recheck the sample at the original limits. Each constant speed pair
-    # is admissible, so a loss for any one pair rules out certification.
+    # The hull calculation can fall back to an enclosing rectangle.
+    # Check an attainable pair of speeds before skipping refinement.
     if (
         base_closest_time is not None
         and distance < separation_threshold_m

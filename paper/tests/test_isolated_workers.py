@@ -514,7 +514,8 @@ benchmark(Path(sys.argv[3]))
     assert "changed during" in completed.stderr
 
 
-def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: Path) -> None:
+@pytest.fixture
+def archived_heading_package(tmp_path: Path) -> Path:
     # Complete package exported from 553df793c7cb68a391cfa5f988004151b27bf126.
     archive = Path(__file__).parents[1] / "fixtures" / "library-553df793.tar.gz"
     source = tmp_path / "archived"
@@ -522,6 +523,13 @@ def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: 
         package.extractall(source, filter="data")
     assert not (source / "geometric_safety" / "_instrumentation.py").exists()
     assert (source / "geometric_safety" / "heading.py").is_file()
+    return source
+
+
+def test_parity_evaluates_an_archived_package_without_instrumentation(
+    tmp_path: Path, archived_heading_package: Path
+) -> None:
+    source = archived_heading_package
     cases = _case_file(tmp_path / "cases.json")
     baseline = run_worker(source, cases, tmp_path / "baseline.json", tmp_path / "baseline_cache", saved_only=True)
     current = run_worker(
@@ -536,6 +544,18 @@ def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: 
         "unresolved",
     ]
     assert compare_reports(baseline, current)["cases"] == 3
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Benchmark workers record Linux CPU affinity")
+def test_benchmark_runs_the_archived_knot_solver(tmp_path: Path, archived_heading_package: Path) -> None:
+    worker = start_worker("before", _case_file(tmp_path / "cases.json"), tmp_path, archived_heading_package)
+    try:
+        assert worker.header["source_sha256"] == module_hashes(archived_heading_package / "geometric_safety")
+        outcomes = worker.header["outcomes"]
+        assert outcomes["before_interface_core_only"] == [True, True, False]
+        assert outcomes["before_interface_prebuilt"] == outcomes["before_interface_core_only"]
+    finally:
+        worker.close()
 
 
 @pytest.fixture
@@ -647,13 +667,13 @@ def test_installed_candidate_does_not_fall_back_to_checkout(
 
 
 def test_benchmark_retains_first_pass_with_two_speed_allowances() -> None:
-    # The two quarter turns each contribute 4 * speed range * (1 - cos(pi/4)) / angular rate.
-    # Initial clearance is below the extra 25 m required for profile refinement.
+    # The horizon ends at turn completion. Each allowance is rho * omega * T² / 6.
+    # At closest approach two allowances fit, but a third would prevent acceptance.
     case = Case(
-        "quarter-turns", "regression", 9279.0, 0.0, 0.0, 90.0, 300.0, 3.0, 0.0, 90.0, 300.0, 3.0, 0.25, 30.0, 9260.0
+        "quarter-turns", "regression", 9270.0, 0.0, 0.0, 90.0, 300.0, 3.0, 0.0, 90.0, 300.0, 3.0, 0.25, 30.0, 9260.0
     )
     calls, inflation = api_methods(case)
-    expected = 2 * 4 * (0.5 * 1852 / 3600) * (1 - math.cos(math.pi / 4)) / math.radians(3)
+    expected = 2 * (0.5 * 1852 / 3600) * math.radians(3) * 30**2 / 6
     assert inflation == pytest.approx(expected, abs=1e-12)
     assert calls["interface_core_only"]()
     assert calls["interface_prebuilt"]()

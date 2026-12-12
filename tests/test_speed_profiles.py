@@ -23,7 +23,7 @@ from geometric_safety._speed_profiles import (
     projection_integrals,
 )
 from geometric_safety.heading import _certify_heading_separation, _has_conflicting_speed_corner, _prepare_motion
-from geometric_safety.util import EARTH_RADIUS_IN_METERS
+from geometric_safety.util import EARTH_RADIUS_IN_METERS, heading_to_unit_vector
 from paper.instrumentation import CallCounter, copy_python_function
 
 
@@ -148,24 +148,44 @@ def test_only_an_attainable_conflict_skips_profile_refinement() -> None:
     a = replace(_stationary(), target_heading_deg=90.0, turn_rate_deg_s=3.0, speed_max_mps=100.0)
     counter = CallCounter(certify_speed_profiles)
     check = copy_python_function(_certify_heading_separation, {"certify_speed_profiles": counter})
-    position = (0.0, 9300.0)
+    position = (0.0, 9400.0)
 
-    # B can close 50 m in one second while A stays still.
-    moving = replace(_stationary(), speed_max_mps=50.0)
-    conflict = check(position, a, moving, 9260.0, 1.0, 0.0, 0.0)
-    assert conflict == certify_heading_separation(position, a, moving, separation_threshold_m=9260.0, horizon_s=1.0)
+    # B can close 200 m in ten seconds while A stays still.
+    moving = replace(_stationary(), speed_max_mps=20.0)
+    conflict = check(position, a, moving, 9260.0, 10.0, 0.0, 0.0)
+    assert conflict == certify_heading_separation(position, a, moving, separation_threshold_m=9260.0, horizon_s=10.0)
     assert conflict.status == "unresolved"
-    assert conflict.base_closest_time_s == 1.0
+    assert conflict.base_min_distance_m == pytest.approx(9200.0)
+    assert conflict.base_closest_time_s == 10.0
     assert counter.calls == 0
 
-    # B is now stationary. Only the enlarged base hull permits that 50 m
-    # displacement. Refinement can certify the full 9300 m separation.
-    safe = check(position, a, _stationary(), 9260.0, 1.0, 0.0, 0.0)
-    assert safe == certify_heading_separation(position, a, _stationary(), separation_threshold_m=9260.0, horizon_s=1.0)
-    assert safe.base_min_distance_m == pytest.approx(9250.0)
+    # At 10 m/s B closes at most 100 m. Only the allowance for A's
+    # speed changes prevents the first check from certifying separation.
+    slower = replace(moving, speed_max_mps=10.0)
+    safe = check(position, a, slower, 9260.0, 10.0, 0.0, 0.0)
+    assert safe == certify_heading_separation(position, a, slower, separation_threshold_m=9260.0, horizon_s=10.0)
+    assert safe.base_min_distance_m == pytest.approx(9300.0)
+    assert 9260.0 + safe.inflation_m > 9300.0
     assert safe.status == "certified_safe"
     assert safe.profile_min_distance_lower_bound_m == pytest.approx(9300.0)
     assert counter.calls == 1
+
+
+def test_unreachable_point_in_fallback_rectangle_does_not_skip_refinement() -> None:
+    # Put A's fastest endpoint exactly on the north axis in the solver's
+    # arithmetic. B's tiny eastward displacement then makes one edge too
+    # thin for the orientation predicate, so the enclosing box reaches zero.
+    a = replace(_stationary(), heading0_deg=315.0, target_heading_deg=315.0, speed_max_mps=1024.0)
+    offset = -a.speed_max_mps * float(heading_to_unit_vector(a.heading0_deg)[0])
+    b = replace(_stationary(), heading0_deg=1e-300, turn_rate_deg_s=1e-300, speed_max_mps=offset)
+    result = certify_heading_separation((offset, offset), a, b, separation_threshold_m=400.0, horizon_s=1.0)
+
+    # A flies perpendicular to the initial separation vector. Along that
+    # vector B can close at most half the initial 1024 m gap, to roundoff.
+    assert result.base_min_distance_m == 0.0
+    assert result.base_closest_time_s == 1.0
+    assert result.status == "certified_safe"
+    assert result.profile_min_distance_lower_bound_m == pytest.approx(512.0, abs=1e-9)
 
 
 def _overtaking() -> tuple[HeadingMotion, HeadingMotion]:

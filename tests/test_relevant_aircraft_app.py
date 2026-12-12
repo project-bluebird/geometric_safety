@@ -225,25 +225,25 @@ def test_plot_threshold_includes_all_declared_errors(client: TestClient) -> None
     assert direct.inflation_m > 120 + params.horizon_s
 
 
-def test_turn_display_uses_the_enlarged_kernel_speed_hull(client: TestClient) -> None:
+def test_turn_display_uses_the_two_declared_speed_intervals(client: TestClient) -> None:
     params = example("single_turn_dodge")
     params.b.speed_min_kt, params.b.speed_max_kt = 335.0, 345.0
     response = client.post("/api/time_sweep", json=params.model_dump())
     assert response.status_code == 200
     data = response.json()
     geometry = data["geometry"]
-    # Both intervals are centred on 340 kt; A's 25 kt half-width also encloses B.
-    bounds = (315.0 * KT_TO_MPS, 365.0 * KT_TO_MPS)
-    assert geometry["a_hull_speed_bounds_mps"] == pytest.approx(bounds)
-    assert geometry["b_hull_speed_bounds_mps"] == pytest.approx(bounds)
+    a_bounds = (315.0 * KT_TO_MPS, 365.0 * KT_TO_MPS)
+    b_bounds = (335.0 * KT_TO_MPS, 345.0 * KT_TO_MPS)
+    assert geometry["a_hull_speed_bounds_mps"] == pytest.approx(a_bounds)
+    assert geometry["b_hull_speed_bounds_mps"] == pytest.approx(b_bounds)
     origin_x, origin_y = geometry["frames"][0]["relative_hull"][0]
     # At 90 s, A has turned north to west at 1 deg/s, with displacement
     # (-v/omega, v/omega); B has travelled east by 90*v.
     omega = math.pi / 180.0
     expected_hull = [
         (origin_x - a_speed / omega - 90.0 * b_speed, origin_y + a_speed / omega)
-        for a_speed in bounds
-        for b_speed in bounds
+        for a_speed in a_bounds
+        for b_speed in b_bounds
     ]
     frame = geometry["frames"][data["times_s"].index(90.0)]
     assert len(frame["relative_hull"]) == len(expected_hull)

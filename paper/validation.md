@@ -64,9 +64,9 @@ numerical libraries. Compilation, input preparation and interprocess
 communication are outside the timed regions. It reports the core called
 from Python and from a compiled wrapper, plus the heading interface with and
 without constructing its motion objects. A separate measurement calls the
-initial enclosure check with the threshold already inflated. For prepared
-turns the timed call includes forming the common speed intervals. Archived
-versions that use the knot solver receive precomputed intervals.
+initial enclosure check with the threshold already inflated. The timed call
+uses prepared motions, each with its own speed limits. Archived versions
+that use the knot solver receive precomputed intervals.
 
 ## Comparing the scalar library and the current package
 
@@ -122,11 +122,11 @@ interpreting these measurements. They describe synthetic inputs, not a
 runtime guarantee or operational traffic.
 
 The core assumes constant speeds through turns. The heading interface covers
-arbitrary bounded speed profiles. It first tests an enlarged constant-speed
-enclosure, then attempts a direct speed-profile refinement for eligible
-unresolved turning queries. The effective-core measurement covers only the
-first calculation: its comparison with the interface includes any refinement
-work, not just wrapper overhead. The report checks that the interface preserves
+arbitrary bounded speed profiles. It first checks the constant-speed hull
+with a displacement allowance, then attempts a direct speed-profile
+refinement for eligible unresolved turns. The effective-core measurement
+covers only the first calculation. The difference in cost includes any
+refinement work. The report checks that the interface preserves
 effective-core acceptances and records additional acceptances separately.
 
 ## Comparing directional modes
@@ -172,6 +172,17 @@ additional baseline:
 uv run --locked python -m paper.summarise_performance \
   --results /path/to/timing/results.json --cases /path/to/timing/cases.json \
   --output /path/to/report
+```
+
+When comparing different displacement bounds, inspect the decision changes
+in the matched report and the case IDs in `checks.repair_changes` in
+`results.json`. Check any new acceptances against an independent reference.
+
+For changes that should preserve the same displacement bounds, use the
+stricter parity check. It requires identical `inflation_m` values even when
+both versions reach the same decision.
+
+```bash
 uv run --locked python -m paper.validate_performance_parity \
   --cases /path/to/timing/cases.json \
   --baseline /path/to/baseline --candidate /path/to/candidate \

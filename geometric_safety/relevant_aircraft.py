@@ -98,9 +98,10 @@ _directional_lower_bound_from_samples reuses the cached endpoint geometry.
 
 The search starts with [0, T]. When neither certificate succeeds, it samples the
 midpoint and subdivides. A sampled distance below the threshold rejects the
-query immediately. An interval still uncertified at the minimum width also
-returns False. Deviation envelopes inflate the threshold; their nondecreasing
-bounds are evaluated at the right endpoint to cover the whole interval.
+query immediately. At the stopping width the heading interface allows a
+limited number of additional splits across the whole query. An interval
+that remains uncertified prevents acceptance. Deviation envelopes use
+their right-endpoint values to cover the whole interval.
 
 Numerical geometry and diagnostics
 ----------------------------------
@@ -147,9 +148,8 @@ from geometric_safety.util import (
     speed_bounds_mps,
 )
 
-# The adaptive certifier stops subdividing once an interval is this short. We use 3 s
-# because radar updates arrive every 6 s in practice, so certifying below half a scan
-# interval is usually a good speed/precision balance.
+# The knot-based solver stops subdividing at this width. The heading
+# interface shares a limited number of finer splits across the query.
 TURN_TIME_CERT_MIN_INTERVAL_S = 3.0
 
 # Extra numerical margin on lateral certification comparisons. This is a precaution,
@@ -1194,6 +1194,7 @@ def _catch_up_projection_interval_with_turns_local(
         min_cert_interval_s,
         directional_mode,
         diagnostic_out,
+        extra_splits=0,
     )
 
 
@@ -1209,6 +1210,7 @@ def _solve_turns(
     min_cert_interval_s: float,
     directional_mode: int,
     diagnostic_out: NDArray[np.float64] | None,
+    extra_splits: int,
 ) -> tuple[bool, float, float]:
     """Check the prepared pair over the whole horizon, using metres and seconds.
 
@@ -1293,9 +1295,8 @@ def _solve_turns(
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s)
         return True, best_sample_dist_m, best_sample_time_s
 
-    # Depth-first interval subdivision uses an explicit stack because Numba handles
-    # arrays well but not Python recursion.
-    stack_capacity = 4
+    # Each extra bisection can add one pending sibling in a depth-first search.
+    stack_capacity = 4 + extra_splits
     span_s = projection_time_s
     while span_s > min_cert_interval_s:
         stack_capacity += 1
@@ -1362,9 +1363,8 @@ def _solve_turns(
             if directional_lower_bound_m >= separation_threshold_m + interval_eta_m + TURN_CERT_FP_GUARD_M:
                 continue
 
-        # At the minimum certification width we stop refining. If the interval still
-        # cannot be certified, we conservatively report it as potentially unsafe.
-        if dt_s <= min_cert_interval_s:
+        at_limit = dt_s <= min_cert_interval_s
+        if at_limit and extra_splits == 0:
             if best_sample_dist_m < separation_threshold_m:
                 _record_solver_diagnostic(
                     diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s
@@ -1374,6 +1374,9 @@ def _solve_turns(
                 diagnostic_out, DIAGNOSTIC_INTERVAL_BOUND, most_critical_left_s, most_critical_right_s
             )
             return False, most_critical_lower_bound_m, most_critical_time_s
+
+        if at_limit:
+            extra_splits -= 1
 
         # Both children inherit the same midpoint sample.
         mid_t_s = 0.5 * (left_t_s + right_t_s)

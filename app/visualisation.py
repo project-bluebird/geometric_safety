@@ -18,12 +18,10 @@ from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
 )
-from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
     PROFILE_REFINEMENT_MARGIN_M,
-    _enclosing_common_speed_bounds_kt,
-    _turn_angle_deg,
+    _prepare_motion,
     _unsupported_reason,
 )
 from geometric_safety.relevant_aircraft import _relative_position_hull_at_time
@@ -32,7 +30,6 @@ from geometric_safety.util import (
     NMI_TO_M,
     closest_point_on_convex_polygon,
     shortest_turn_parameters,
-    speed_bounds_mps,
 )
 from geometric_safety.vertical import _time_to_selected_s, _vertical_band_at_time_fl, vertical_band_gap_fl
 from scripts.demo_utils import TURN_DEMO_SCENARIOS, local_xy_to_latlon, sample_trajectory_xy
@@ -250,12 +247,6 @@ def _geometry(
 
     a_bounds = (a.speed_min_mps, a.speed_max_mps)
     b_bounds = (b.speed_min_mps, b.speed_max_mps)
-    if _turn_angle_deg(a) != 0.0 or _turn_angle_deg(b) != 0.0:
-        shared = _enclosing_common_speed_bounds_kt(a, b)
-        if shared is None:
-            return None, "The declared speed bounds could not be enclosed for display."
-        a_bounds = speed_bounds_mps(shared[0], shared[2])
-        b_bounds = speed_bounds_mps(shared[1], shared[2])
 
     relative = np.asarray(_relative_position_from_latlon(params.a.lat, params.a.lon, params.b.lat, params.b.lon))
     a_origin, b_origin = np.zeros(2), -relative
@@ -269,8 +260,7 @@ def _geometry(
         ]
         paths.append(Paths(*[[(float(x), float(y)) for x, y in sample] for sample in samples]))
 
-    a_motion = Motion(prepare_turn(a.heading0_deg, a.target_heading_deg, a.turn_rate_deg_s), *a_bounds)
-    b_motion = Motion(prepare_turn(b.heading0_deg, b.target_heading_deg, b.turn_rate_deg_s), *b_bounds)
+    a_motion, b_motion = _prepare_motion(a), _prepare_motion(b)
     frames: list[GeometryFrame] = []
     for idx, time_s in enumerate(times):
         hull = _relative_position_hull_at_time(
