@@ -22,8 +22,9 @@ from geometric_safety._speed_profiles import (
     minimum_projection,
     projection_integrals,
 )
-from geometric_safety.heading import _prepare_motion
+from geometric_safety.heading import _certify_heading_separation, _has_conflicting_speed_corner, _prepare_motion
 from geometric_safety.util import EARTH_RADIUS_IN_METERS
+from paper.instrumentation import CallCounter, copy_python_function
 
 
 def _stationary() -> HeadingMotion:
@@ -128,6 +129,43 @@ def test_finite_slow_turn_does_not_evaluate_infinite_turn_endpoint() -> None:
     assert accepted
     assert bound >= 925.0
     assert (left, right) == (0.0, 100.0)
+
+
+@pytest.mark.parametrize("east_m", [100.0, 200.0])
+@pytest.mark.parametrize("north_m", [50.0, 150.0])
+def test_each_speed_pair_can_be_the_only_conflict(east_m: float, north_m: float) -> None:
+    a = _prepare_motion(
+        replace(_stationary(), heading0_deg=90.0, target_heading_deg=90.0, speed_min_mps=10.0, speed_max_mps=20.0)
+    )
+    b = _prepare_motion(replace(_stationary(), speed_min_mps=5.0, speed_max_mps=15.0))
+    # Only the selected pair coincides after ten seconds. At the centre
+    # of the speed rectangle, all four corners miss by over 70 m.
+    assert _has_conflicting_speed_corner(np.array([-east_m, north_m]), a, b, 10.0, 50.0)
+    assert not _has_conflicting_speed_corner(np.array([-150.0, 100.0]), a, b, 10.0, 50.0)
+
+
+def test_only_an_attainable_conflict_skips_profile_refinement() -> None:
+    a = replace(_stationary(), target_heading_deg=90.0, turn_rate_deg_s=3.0, speed_max_mps=100.0)
+    counter = CallCounter(certify_speed_profiles)
+    check = copy_python_function(_certify_heading_separation, {"certify_speed_profiles": counter})
+    position = (0.0, 9300.0)
+
+    # B can close 50 m in one second while A stays still.
+    moving = replace(_stationary(), speed_max_mps=50.0)
+    conflict = check(position, a, moving, 9260.0, 1.0, 0.0, 0.0)
+    assert conflict == certify_heading_separation(position, a, moving, separation_threshold_m=9260.0, horizon_s=1.0)
+    assert conflict.status == "unresolved"
+    assert conflict.base_closest_time_s == 1.0
+    assert counter.calls == 0
+
+    # B is now stationary. Only the enlarged base hull permits that 50 m
+    # displacement. Refinement can certify the full 9300 m separation.
+    safe = check(position, a, _stationary(), 9260.0, 1.0, 0.0, 0.0)
+    assert safe == certify_heading_separation(position, a, _stationary(), separation_threshold_m=9260.0, horizon_s=1.0)
+    assert safe.base_min_distance_m == pytest.approx(9250.0)
+    assert safe.status == "certified_safe"
+    assert safe.profile_min_distance_lower_bound_m == pytest.approx(9300.0)
+    assert counter.calls == 1
 
 
 def _overtaking() -> tuple[HeadingMotion, HeadingMotion]:

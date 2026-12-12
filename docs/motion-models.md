@@ -113,7 +113,20 @@ declared intervals. This can widen the narrower interval. Both steps
 preserve enclosure but can prevent certification. Straight queries use
 the two declared intervals directly.
 
-If this enclosure does not establish separation for a turning query, the interface checks projections of the speed-profile set directly. For each candidate direction, the speed at every instant is chosen to minimise relative displacement along that direction. The resulting integral covers every admissible speed profile, including variation after the turn. Bounds on its derivative establish a lower bound throughout a time interval; subdivision allows different separating directions over different intervals. Acceptance requires coverage of the whole lateral horizon. An exhausted search remains unresolved.
+When the initial check cannot certify a turn, the solver can sometimes
+rule out further refinement. At the closest sampled time it checks the
+four combinations of the aircraft's declared minimum and maximum speeds.
+Each pair describes an admissible constant-speed trajectory. If any pair
+comes closer than the required distance, the solver returns `unresolved`.
+
+Otherwise the solver checks projections of the speed-profile set directly.
+For each candidate direction, it takes the speed at every instant that
+minimises relative displacement along that direction. The resulting integral
+covers every admissible speed profile, including variation after the turn.
+Bounds on its derivative give a lower bound over a time interval.
+Subdivision allows different separating directions over different intervals.
+Acceptance requires coverage of the whole lateral horizon. An exhausted
+search remains unresolved.
 
 Candidate directions include perpendiculars to both final tracks. Along such a direction, an aircraft's speed variation no longer affects its projection once its turn ends. The bound still includes the preceding turn and the other aircraft's motion.
 

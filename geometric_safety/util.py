@@ -242,7 +242,8 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
     Parameters
     ----------
     pts: np.ndarray
-        Array of (x, y) coordinates with shape (N, 2).
+        Array of (x, y) coordinates with shape (N, 2). Coordinates are
+        converted to float64 before sorting and removing duplicates.
 
     Returns
     -------
@@ -252,12 +253,15 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
         orientation, return the enclosing axis-aligned rectangle instead.
         Vertices use float64. Non-finite inputs return one NaN vertex.
     """
-    n = pts.shape[0]
+    if pts.ndim != 2 or pts.shape[1] != 2:
+        raise ValueError("points must have shape (N, 2)")
+    points = np.asarray(pts, dtype=np.float64)
+    n = points.shape[0]
 
     if n == 0:
         return np.empty((0, 2), dtype=np.float64)
     for i in range(n):
-        if not math.isfinite(pts[i, 0]) or not math.isfinite(pts[i, 1]):
+        if not math.isfinite(points[i, 0]) or not math.isfinite(points[i, 1]):
             return np.full((1, 2), np.nan)
 
     # Selection-sort indices by (x, y) because `np.lexsort` is not available in Numba's
@@ -269,89 +273,46 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
     for i in range(n):
         min_i = i
         for j in range(i + 1, n):
-            pi = pts[idx[min_i]]
-            pj = pts[idx[j]]
+            pi = points[idx[min_i]]
+            pj = points[idx[j]]
             if pj[0] < pi[0] or (pj[0] == pi[0] and pj[1] < pi[1]):
                 min_i = j
         tmp = idx[i]
         idx[i] = idx[min_i]
         idx[min_i] = tmp
 
-    # Deduplicate after sorting so the hull construction only sees distinct points.
-    uniq_idx = np.empty(n, dtype=np.int64)
-    uniq_len = 0
-    prev_x = np.inf
-    prev_y = np.inf
+    # Compact the sorted indices in place. Each new index replaces only an
+    # entry already visited, so duplicates need no separate index buffer.
+    m = 0
     for k in range(n):
-        i_idx = idx[k]
-        x = pts[i_idx, 0]
-        y = pts[i_idx, 1]
-        if k == 0 or x != prev_x or y != prev_y:
-            uniq_idx[uniq_len] = i_idx
-            uniq_len += 1
-            prev_x = x
-            prev_y = y
+        i = idx[k]
+        if m == 0 or points[i, 0] != points[idx[m - 1], 0] or points[i, 1] != points[idx[m - 1], 1]:
+            idx[m] = i
+            m += 1
 
-    m = uniq_len
-    if m == 0:
-        return np.empty((0, 2), dtype=np.float64)
+    if m <= 2:
+        return points[idx[:m]]
 
-    pts_unique = np.empty((m, 2), dtype=np.float64)
-    for i in range(m):
-        pts_unique[i, :] = pts[uniq_idx[i]]
+    # Build both chains on the same stack. The last vertex of each chain
+    # is the first vertex of the other, so omit it from that chain.
+    stack = np.empty(2 * m, dtype=np.int64)
+    size = 0
+    for direction in (1, -1):
+        start = size
+        for k in range(m):
+            i = idx[k if direction == 1 else m - 1 - k]
+            while size >= start + 2:
+                orientation = _orientation_sign(points[stack[size - 2]], points[stack[size - 1]], points[i])
+                if not math.isfinite(orientation):
+                    return _bounding_rectangle(points)
+                if orientation > 0.0:
+                    break
+                size -= 1
+            stack[size] = i
+            size += 1
+        size -= 1
 
-    if m == 1:
-        return pts_unique
-
-    # Build the lower chain of the monotone hull, removing non-left turns so only the
-    # outer envelope remains.
-    lower = np.empty(m, dtype=np.int64)
-    lower_len = 0
-    for i in range(m):
-        while lower_len >= 2:
-            p1 = pts_unique[lower[lower_len - 2]]
-            p2 = pts_unique[lower[lower_len - 1]]
-            p3 = pts_unique[i]
-            orientation = _orientation_sign(p1, p2, p3)
-            if not math.isfinite(orientation):
-                return _bounding_rectangle(pts_unique)
-            if orientation <= 0.0:
-                lower_len -= 1
-            else:
-                break
-        lower[lower_len] = i
-        lower_len += 1
-
-    # Build the upper chain by scanning the sorted points in reverse.
-    upper = np.empty(m, dtype=np.int64)
-    upper_len = 0
-    for i in range(m - 1, -1, -1):
-        while upper_len >= 2:
-            p1 = pts_unique[upper[upper_len - 2]]
-            p2 = pts_unique[upper[upper_len - 1]]
-            p3 = pts_unique[i]
-            orientation = _orientation_sign(p1, p2, p3)
-            if not math.isfinite(orientation):
-                return _bounding_rectangle(pts_unique)
-            if orientation <= 0.0:
-                upper_len -= 1
-            else:
-                break
-        upper[upper_len] = i
-        upper_len += 1
-
-    hull_len = lower_len + upper_len - 2
-    hull = np.empty((hull_len, 2), dtype=np.float64)
-
-    h = 0
-    for i in range(lower_len):
-        hull[h, :] = pts_unique[lower[i]]
-        h += 1
-    for j in range(1, upper_len - 1):
-        hull[h, :] = pts_unique[upper[j]]
-        h += 1
-
-    return hull
+    return points[stack[:size]]
 
 
 # Small reachable sets use the same hull construction and orientation arithmetic.

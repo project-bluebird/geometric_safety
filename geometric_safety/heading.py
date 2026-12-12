@@ -49,6 +49,7 @@ from geometric_safety.relevant_aircraft import (
     TURN_TIME_CERT_MIN_INTERVAL_S,
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
     _geometry_within_numerical_domain,
+    _relative_position_corners_at_time,
     _solve_turns,
     _straight_displacement_hull,
     _straight_hull_projection_interval,
@@ -360,6 +361,17 @@ def certify_heading_separation(
     return _certify_heading_separation(relative_position_m, a, b, threshold, horizon, position_error, velocity_error)
 
 
+@numba.njit(cache=True, fastmath=False)
+def _has_conflicting_speed_corner(
+    position: NDArray[np.float64], a: Motion, b: Motion, time_s: float, threshold_m: float
+) -> bool:
+    """Check the four pairs of declared speed limits at the sampled time."""
+    for corner in _relative_position_corners_at_time(position, a, b, time_s):
+        if math.hypot(corner[0], corner[1]) < threshold_m:
+            return True
+    return False
+
+
 def _certify_heading_separation(
     relative_position_m: tuple[float, float],
     a: HeadingMotion,
@@ -453,6 +465,17 @@ def _certify_heading_separation(
     # The straight hull is already exact for bounded speed profiles. Refinement
     # with a larger clearance requirement cannot add a straight acceptance.
     if safe or motions is None:
+        return result
+    # The base hull may include speeds outside the declared intervals.
+    # Recheck the sample at the original limits. Each constant speed pair
+    # is admissible, so a loss for any one pair rules out certification.
+    if (
+        base_closest_time is not None
+        and distance < separation_threshold_m
+        and _has_conflicting_speed_corner(
+            relative_position, motions[0], motions[1], base_closest_time, separation_threshold_m
+        )
+    ):
         return result
     additional_error_m = sum((*position_errors, *heading_errors))
     # Explicit arguments avoid the dispatch overhead of omitted Numba defaults.
