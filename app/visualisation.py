@@ -165,15 +165,15 @@ class GridPayload:
     counts: dict[Status, int]
 
 
-def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: float, b_lon: float) -> Certificate:
+def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion) -> Certificate:
     if params.vertical_enabled:
         result = certify_heading_separation_with_vertical_from_latlon(
             a,
             b,
             a_lat=params.a.lat,
             a_lon=params.a.lon,
-            b_lat=b_lat,
-            b_lon=b_lon,
+            b_lat=params.b.lat,
+            b_lon=params.b.lon,
             a_current_fl=params.a.current_fl,
             a_selected_fl=params.a.selected_fl,
             b_current_fl=params.b.current_fl,
@@ -194,7 +194,14 @@ def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: fl
             result.vertical_resolution_time_s,
             result.lateral_result,
         )
-    lateral = certify_heading_separation_from_latlon(
+    lateral = _certify_lateral(params, a, b, params.b.lat, params.b.lon, params.horizon_s)
+    return Certificate(lateral.status, lateral.reason, params.horizon_s, params.horizon_s, None, lateral)
+
+
+def _certify_lateral(
+    params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: float, b_lon: float, horizon_s: float
+) -> HeadingAssuranceResult:
+    return certify_heading_separation_from_latlon(
         a,
         b,
         a_lat=params.a.lat,
@@ -202,11 +209,10 @@ def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: fl
         b_lat=b_lat,
         b_lon=b_lon,
         separation_threshold_m=params.separation_threshold_nm * NMI_TO_M,
-        horizon_s=params.horizon_s,
+        horizon_s=horizon_s,
         relative_position_error_m=params.relative_position_error_m,
         relative_velocity_error_mps=params.relative_velocity_error_mps,
     )
-    return Certificate(lateral.status, lateral.reason, params.horizon_s, params.horizon_s, None, lateral)
 
 
 def _display_times(
@@ -294,7 +300,7 @@ def _geometry(
 
 def build_detail(params: VisualParams) -> DetailPayload:
     a, b = params.a.motion(), params.b.motion()
-    certificate = _certify(params, a, b, params.b.lat, params.b.lon)
+    certificate = _certify(params, a, b)
     times = _display_times(params, certificate, a, b)
     geometry, note = _geometry(params, certificate, a, b, times)
     vertical = None
@@ -329,7 +335,7 @@ def build_detail(params: VisualParams) -> DetailPayload:
 def build_grid(params: VisualParams) -> GridPayload:
     a, b = params.a.motion(), params.b.motion()
     # Validate the selected pair even if the displayed grid does not include B.
-    _certify(params, a, b, params.b.lat, params.b.lon)
+    certificate = _certify(params, a, b)
     extent = params.view_half_extent_nm * NMI_TO_M
     axis = [float(value) for value in np.linspace(-extent, extent, params.grid_density)]
     lats = [local_xy_to_latlon(0.0, north, params.a.lat, params.a.lon)[0] for north in axis]
@@ -337,7 +343,16 @@ def build_grid(params: VisualParams) -> GridPayload:
     if any(not -90.0 < lat < 90.0 for lat in lats) or any(abs(lon - params.a.lon) >= 180.0 for lon in unwrapped_lons):
         raise ValueError("This map span crosses a pole or the local longitude limit. Reduce the map span.")
     lons = [math.remainder(lon, 360.0) for lon in unwrapped_lons]
-    statuses: list[list[Status]] = [[_certify(params, a, b, lat, lon).status for lon in lons] for lat in lats]
+    # Moving B horizontally leaves the verified vertical resolution time unchanged.
+    # A zero-length lateral check can still fail at t=0.
+    statuses: list[list[Status]]
+    if certificate.lateral is None:
+        statuses = [[certificate.status] * len(lons) for _ in lats]
+    else:
+        statuses = [
+            [_certify_lateral(params, a, b, lat, lon, certificate.lateral_horizon_s).status for lon in lons]
+            for lat in lats
+        ]
     counts: dict[Status, int] = {"certified_safe": 0, "unresolved": 0, "unsupported": 0}
     for row in statuses:
         for status in row:

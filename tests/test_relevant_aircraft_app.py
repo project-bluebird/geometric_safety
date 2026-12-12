@@ -16,7 +16,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from app import app
-from app.visualisation import VisualParams, presets
+from app.visualisation import VisualParams, build_grid, presets
 from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
@@ -308,6 +308,42 @@ def test_grid_cells_match_selected_pair_decisions(client: TestClient) -> None:
         assert response.status_code == 200
         detail = response.json()
         assert grid["statuses"][i][j] == detail["certificate"]["status"]
+
+
+@pytest.mark.parametrize("resolution", ["immediate", "during", "never", "zero_horizon"])
+def test_vertical_grid_uses_the_same_lateral_horizon_as_a_pair(resolution: str) -> None:
+    params = example()
+    params.grid_density = 15
+    params.view_half_extent_nm = 21.0
+    if resolution == "immediate":
+        params.b.current_fl = params.b.selected_fl
+    elif resolution == "never":
+        params.b.selected_fl = params.b.current_fl
+    elif resolution == "zero_horizon":
+        params.horizon_s = 0.0
+    grid = build_grid(params)
+    a, b = params.a.motion(), params.b.motion()
+    for row, lat in enumerate(grid.lats):
+        for column, lon in enumerate(grid.lons):
+            direct = certify_heading_separation_with_vertical_from_latlon(
+                a,
+                b,
+                a_lat=params.a.lat,
+                a_lon=params.a.lon,
+                b_lat=lat,
+                b_lon=lon,
+                a_current_fl=params.a.current_fl,
+                a_selected_fl=params.a.selected_fl,
+                b_current_fl=params.b.current_fl,
+                b_selected_fl=params.b.selected_fl,
+                minimum_vertical_rate_fpm=params.minimum_vertical_rate_fpm,
+                separation_threshold_m=params.separation_threshold_nm * NMI_TO_M,
+                horizon_s=params.horizon_s,
+            )
+            assert grid.statuses[row][column] == direct.status
+    # At the centre the aircraft coincide. At 21 NM they cross only after the climb completes.
+    assert (grid.statuses[7][7] == "certified_safe") == (resolution == "immediate")
+    assert (grid.statuses[7][14] == "certified_safe") == (resolution != "never")
 
 
 def test_polar_grid_span_returns_validation_error(client: TestClient) -> None:
