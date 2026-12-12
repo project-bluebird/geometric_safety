@@ -7,7 +7,7 @@ independently of the interactive heading-certificate visualiser.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 import gzip
 import json
@@ -93,7 +93,7 @@ class GridPayload(TypedDict):
 
 
 @contextmanager
-def prepended_sys_path(path: Path) -> Iterator[None]:
+def prepended_sys_path(path: Path) -> Generator[None]:
     """Temporarily prefer imports from a local repository checkout."""
     path_string = str(path)
     sys.path.insert(0, path_string)

@@ -9,7 +9,7 @@ saved paper run into a local ``manuscript/figures/...`` output tree.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -170,7 +170,7 @@ def resolved_run_root(
     run_root: Path | None,
     archive: Path | None,
     library_root: Path,
-) -> Iterator[Path]:
+) -> Generator[Path]:
     """Yield a paper run root from either a directory or an archive."""
     if run_root is not None:
         yield locate_run_root(run_root.resolve())

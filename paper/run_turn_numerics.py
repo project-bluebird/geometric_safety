@@ -31,6 +31,7 @@ import numpy as np
 from geometric_safety import relevant_aircraft as ra
 from paper.isolated_worker import run_isolated
 from paper.numerical_validation import (
+    MPFloat,
     ProductionSolver,
     ReferenceCertificate,
     SerialisedTurnCase,
@@ -220,9 +221,7 @@ def cases(n: int, seed: int) -> Iterator[tuple[str, TurnCase]]:
 
 
 def serialisable(case: TurnCase) -> SerialisedTurnCase:
-    # Dict expansion loses TypedDict literal keys. Every motion field is retained;
-    # only the known float array is replaced by a list of Python floats.
-    return cast("SerialisedTurnCase", {**case, "rel_pos0": [float(value) for value in case["rel_pos0"]]})
+    return {**case, "rel_pos0": [float(value) for value in case["rel_pos0"]]}
 
 
 def run_split(solver: StudySolver, n: int, seed: int, output: Path, split: str, selected: float | None) -> SplitStats:
@@ -292,7 +291,7 @@ def run_split(solver: StudySolver, n: int, seed: int, output: Path, split: str, 
                 original: TurnCase = original,
                 index: int = index,
                 family: str = family,
-            ) -> mp.mpf:
+            ) -> MPFloat:
                 key = (t0, t1)
                 if key not in cache:
                     ref = certificate(original, t0, t1)

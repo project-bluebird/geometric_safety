@@ -12,12 +12,15 @@ import math
 from types import FunctionType
 from typing import Protocol, TypedDict, Unpack, cast
 
-import mpmath as mp
+from mpmath.ctx_mp_python import _mpf
 import numba
 import numpy as np
 from numpy.typing import NDArray
 
 from paper.instrumentation import python_function as python_function
+
+# Each mpmath context builds its own mpf class from this common real-number type.
+type MPFloat = _mpf
 
 type FloatArray = NDArray[np.float64]
 type SolverResult = tuple[bool, float, float]
@@ -73,12 +76,12 @@ class ProductionSolver(Protocol):
 
 
 class ReferenceCertificate(TypedDict):
-    lower: mp.mpf
-    eta: mp.mpf
-    residual: mp.mpf
-    left_distance: mp.mpf
-    right_distance: mp.mpf
-    lipschitz: mp.mpf
+    lower: MPFloat
+    eta: MPFloat
+    residual: MPFloat
+    left_distance: MPFloat
+    right_distance: MPFloat
+    lipschitz: MPFloat
 
 
 def solver_ast(source: str, name: str, guard: float | None = None) -> tuple[ast.Module, ast.FunctionDef]:

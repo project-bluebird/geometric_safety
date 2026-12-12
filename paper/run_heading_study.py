@@ -30,7 +30,16 @@ from paper.benchmark_contracts import (
     parse_list,
     string,
 )
-from paper.heading_study_reference import Classification, Model, Motion, Query, ReferenceResult, SpeedSegment, classify
+from paper.heading_study_reference import (
+    Classification,
+    Model,
+    Motion,
+    MPFloat,
+    Query,
+    ReferenceResult,
+    SpeedSegment,
+    classify,
+)
 
 
 @dataclass(frozen=True)
@@ -148,7 +157,7 @@ def core_accepts(case: StudyCase, width: float) -> bool:
     )
 
 
-def decimal(value: mp.mpf) -> str:
+def decimal(value: MPFloat) -> str:
     return mp.nstr(value, n=130)
 
 

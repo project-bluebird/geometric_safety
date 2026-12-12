@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict, cast
 
-type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+type Json = bool | int | float | str | list[Json] | dict[str, Json] | None
 type Timings = dict[str, list[list[float]]]
 type Outcomes = dict[str, list[bool]]
 type WorkerRole = Literal["old", "before", "current"]

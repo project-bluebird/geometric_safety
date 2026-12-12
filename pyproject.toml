@@ -27,8 +27,8 @@ dev = [
   "pyright>=1.1.414",
   "pytest>=9.0.3",
   "pytest-xdist>=3.8.0",
-  "ruff>=0.15.12",
-  "ty>=0.0.32",
+  "ruff>=0.17.7",
+  "ty>=1.4.0",
 ]
 
 [build-system]

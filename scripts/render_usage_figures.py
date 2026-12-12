@@ -131,8 +131,10 @@ def heading_setup_figure() -> Figure:
             ("QUERY", f"5 NM separation over 180 s\nSnapshot time: {ownship.timestamp_s:,.0f} s"),
             (
                 "A'S TARGET HEADINGS",
-                f"{targets[0]:03d}° to {targets[-1]:03d}° in {targets[1] - targets[0]}° steps\n"
-                "000° = north; 090° = east\nTurns start now at 3°/s",
+                (
+                    f"{targets[0]:03d}° to {targets[-1]:03d}° in {targets[1] - targets[0]}° steps\n"
+                    "000° = north; 090° = east\nTurns start now at 3°/s"
+                ),
             ),
             ("TRAFFIC", "B: opposing, continues 270°\nC: parallel, continues 090°"),
             ("FRAME", "A: 51.00°N, 1.40°W\nShared local east/north plane\nAltitude is not used here."),
@@ -173,13 +175,17 @@ def uncertainty_setup_figure() -> Figure:
             ("QUERY", f"5 NM separation over {uncertainty_bounds.HORIZON_S:g} s\nA - B = (0, 10,000) m"),
             (
                 "FIRST ERROR BUDGET",
-                f"Position: {a_position_m:g} + {b_position_m:g} = {a_position_m + b_position_m:g} m\n"
-                f"Residual velocity: {a_velocity_kt:g} + {b_velocity_kt:g} = {a_velocity_kt + b_velocity_kt:g} kt",
+                (
+                    f"Position: {a_position_m:g} + {b_position_m:g} = {a_position_m + b_position_m:g} m\n"
+                    f"Residual velocity: {a_velocity_kt:g} + {b_velocity_kt:g} = {a_velocity_kt + b_velocity_kt:g} kt"
+                ),
             ),
             (
                 "SECOND ERROR BUDGET",
-                f"Position: {wider_a_m:g} + {wider_b_m:g} = {wider_a_m + wider_b_m:g} m\n"
-                "Same velocity errors and motions",
+                (
+                    f"Position: {wider_a_m:g} + {wider_b_m:g} = {wider_a_m + wider_b_m:g} m\n"
+                    "Same velocity errors and motions"
+                ),
             ),
             (
                 "DECLARATIONS",
@@ -209,13 +215,17 @@ def vertical_setup_figure() -> Figure:
         (
             (
                 "QUERY",
-                f"5 NM lateral / {vp.REQUIRED_VERTICAL_GAP_FL:g} FL vertical\n"
-                f"Full decision horizon: {vp.HORIZON_S:g} s",
+                (
+                    f"5 NM lateral / {vp.REQUIRED_VERTICAL_GAP_FL:g} FL vertical\n"
+                    f"Full decision horizon: {vp.HORIZON_S:g} s"
+                ),
             ),
             (
                 "B'S CLIMB GUARANTEE",
-                f"Start now; ≥{vp.GUARANTEED_RATE_FPM:,.0f} ft/min\nNo overshoot of FL{vp.B_SELECTED_FL:g}\n"
-                f"Remain at FL{vp.B_SELECTED_FL:g} once reached",
+                (
+                    f"Start now; ≥{vp.GUARANTEED_RATE_FPM:,.0f} ft/min\nNo overshoot of FL{vp.B_SELECTED_FL:g}\n"
+                    f"Remain at FL{vp.B_SELECTED_FL:g} once reached"
+                ),
             ),
             ("SPEED BOUNDS", f"{speed_label} for each aircraft"),
             ("WITHOUT THAT GUARANTEE", f"Use the lateral-only query\nfor the full {vp.HORIZON_S:g} seconds."),

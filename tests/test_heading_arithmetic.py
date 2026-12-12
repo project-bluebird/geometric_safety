@@ -15,7 +15,7 @@ from geometric_safety.util import KT_TO_MPS, heading_diff
 
 
 def _exact_shortest_difference(h1: float, h2: float) -> Fraction:
-    difference = (Fraction.from_float(h2) - Fraction.from_float(h1)) % 360
+    difference = (Fraction(h2) - Fraction(h1)) % 360
     return difference - 360 if difference >= 180 else difference
 
 
@@ -65,7 +65,7 @@ def test_shortest_difference_preserves_exact_binary64_side_and_fastmath_parity(h
         assert result > 0.0
     else:
         assert result < 0.0
-    assert abs(Fraction.from_float(result) - exact) <= Fraction.from_float(math.ulp(float(exact)))
+    assert abs(Fraction(result) - exact) <= Fraction(math.ulp(float(exact)))
     assert _fastmath_caller(h1, h2) == result
     assert heading_diff(h1, h2, True) == abs(result)
     assert _fastmath_caller(h1, h2, True) == abs(result)

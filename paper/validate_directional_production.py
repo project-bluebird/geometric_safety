@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 import hashlib
@@ -51,6 +51,7 @@ from paper.benchmark_library_versions import Case, Worker, start_worker
 from paper.isolated_worker import run_isolated, worker_command
 from paper.numerical_validation import (
     FloatArray,
+    MPFloat,
     ProductionSolver,
     SerialisedTurnCase,
     SolverInputs,
@@ -75,7 +76,7 @@ type IntervalArguments = tuple[
 type DirectionalBound = Callable[
     [FloatArray, float, float, float, float, float, float, float, float, float, float, float, float, float], float
 ]
-type ReferenceMotion = tuple[mp.mpf, mp.mpf, mp.mpf, tuple[mp.mpf, mp.mpf]]
+type ReferenceMotion = tuple[MPFloat, MPFloat, MPFloat, tuple[MPFloat, MPFloat]]
 
 
 class NumericalRecord(TypedDict):
@@ -149,7 +150,7 @@ def interval_args(case: TurnCase, left: float, right: float) -> IntervalArgument
     )
 
 
-def directional_reference(case: TurnCase, left: float, right: float, dps: int = 80) -> mp.mpf:
+def directional_reference(case: TurnCase, left: float, right: float, dps: int = 80) -> MPFloat:
     args = interval_args(case, left, right)
     # Selection is allowed to use approximate geometry. All subsequent bounds
     # are recomputed from the original inputs, with independent integration.
@@ -327,7 +328,7 @@ def _numerical_checks_current_process(n: int, seed: int) -> NumericalResult:
             probe = case.copy()
             probe["separation_threshold_m"] = threshold
             probes.append(probe)
-        cache: dict[tuple[float, float], tuple[mp.mpf, mp.mpf]] = {}
+        cache: dict[tuple[float, float], tuple[MPFloat, MPFloat]] = {}
         for probe in probes:
             trace.fill(np.nan)
             actual = solver(**probe, study_trace=trace)
@@ -402,7 +403,7 @@ def packed_call(p: FloatArray, mode: int) -> bool:
 
 
 @contextmanager
-def _baseline_worker(baseline: Path | None, cases: list[Case]) -> Iterator[Worker | None]:
+def _baseline_worker(baseline: Path | None, cases: list[Case]) -> Generator[Worker | None]:
     if baseline is None:
         yield None
         return

@@ -103,9 +103,11 @@ def plot(directory: Path) -> None:
         "",
         "## Complete heading menus",
         "",
-        f"Each menu contains {len(headings)} candidate headings checked against its listed traffic aircraft. "
-        "A candidate is accepted only when every pair check passes. "
-        "The figure distinguishes a witnessed conflict from a library decision to withhold an instruction.",
+        (
+            f"Each menu contains {len(headings)} candidate headings checked against its listed traffic aircraft. "
+            "A candidate is accepted only when every pair check passes. "
+            "The figure distinguishes a witnessed conflict from a library decision to withhold an instruction."
+        ),
         "",
         *(
             f"- {scene}: {', '.join(pairs)} ({len(headings) * len(pairs)} pair checks)"
@@ -114,8 +116,10 @@ def plot(directory: Path) -> None:
         "",
         "![Complete heading menus](heading-menus.png)",
         "",
-        "| Scene | Horizon (s) | Half-width (kt) | Nominal accepted | Constant accepted | Varying accepted | "
-        "Varying reference separated | Reference unresolved |",
+        (
+            "| Scene | Horizon (s) | Half-width (kt) | Nominal accepted | Constant accepted | Varying accepted | "
+            "Varying reference separated | Reference unresolved |"
+        ),
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     lines.extend(
@@ -129,14 +133,18 @@ def plot(directory: Path) -> None:
     lines.extend(
         [
             "",
-            f"The library withholds reference-separated headings in {len(affected)} of the {len(menu_rows)} menus. "
-            f"In {len(empty)} menus this leaves no accepted heading "
-            "despite at least one reference-separated candidate.",
+            (
+                f"The library withholds reference-separated headings in {len(affected)} of the {len(menu_rows)} menus. "
+                f"In {len(empty)} menus this leaves no accepted heading "
+                "despite at least one reference-separated candidate."
+            ),
             "",
             "## Effects of the execution model",
             "",
-            "| Half-width (kt) | Nominal accepted / constant reference conflict | "
-            "Nominal accepted / varying reference conflict |",
+            (
+                "| Half-width (kt) | Nominal accepted / constant reference conflict | "
+                "Nominal accepted / varying reference conflict |"
+            ),
             "| --- | --- | --- |",
         ]
     )
@@ -155,9 +163,11 @@ def plot(directory: Path) -> None:
     if effect_scenes:
         lines.extend(
             [
-                "The following queries are separated for every admissible constant speed, "
-                "but have an attainable varying-speed conflict. "
-                "The distances below are bounds and witnessed distances, not exact minima.",
+                (
+                    "The following queries are separated for every admissible constant speed, "
+                    "but have an attainable varying-speed conflict. "
+                    "The distances below are bounds and witnessed distances, not exact minima."
+                ),
                 "",
                 "| Scene | Query | Constant lower bound (NM) | Varying witnessed distance (NM) | Witness time (s) |",
                 "| --- | --- | --- | --- | --- |",
@@ -191,18 +201,22 @@ def plot(directory: Path) -> None:
             "",
             "## Cost and vertical progress",
             "",
-            "Timing covers every public-API call and result handling per complete menu, with no early exit. "
-            "Reusable aircraft declarations are prepared before timing. "
-            f"Each menu has {repetitions} individually timed repetitions in {rounds} rounds; menu order is seeded. "
-            f"Measurements use CPU affinity {affinity} on {machine}.",
+            (
+                "Timing covers every public-API call and result handling per complete menu, with no early exit. "
+                "Reusable aircraft declarations are prepared before timing. "
+                f"Each menu has {repetitions} individually timed repetitions in {rounds} rounds; menu order is seeded. "
+                f"Measurements use CPU affinity {affinity} on {machine}."
+            ),
             "",
-            f"Menu medians span {min(finite_number(row['median_ms']) for row in timing_rows):.3f} to "
-            f"{max(finite_number(row['median_ms']) for row in timing_rows):.3f} ms. "
-            "The largest per-menu 95th percentile is "
-            f"{max(finite_number(row['p95_ms']) for row in timing_rows):.3f} ms. "
-            f"The first menu with an empty compilation cache takes "
-            f"{finite_number(cold['first_complete_menu_ms']) / 1000:.2f} s, excluding imports and preparation. "
-            "Individual samples, machine details and system load are retained alongside the results.",
+            (
+                f"Menu medians span {min(finite_number(row['median_ms']) for row in timing_rows):.3f} to "
+                f"{max(finite_number(row['median_ms']) for row in timing_rows):.3f} ms. "
+                "The largest per-menu 95th percentile is "
+                f"{max(finite_number(row['p95_ms']) for row in timing_rows):.3f} ms. "
+                f"The first menu with an empty compilation cache takes "
+                f"{finite_number(cold['first_complete_menu_ms']) / 1000:.2f} s, excluding imports and preparation. "
+                "Individual samples, machine details and system load are retained alongside the results."
+            ),
             "",
             "| Minimum vertical rate (ft/min) | Lateral horizon (s) | Combined decision |",
             "| --- | --- | --- |",
@@ -219,18 +233,22 @@ def plot(directory: Path) -> None:
     lines.extend(
         [
             "",
-            f"At {finite_number(control['rate_fpm']):g} ft/min, the analytical control develops vertical separation "
-            f"after {finite_number(control['vertical_resolution_time_s']):g} s. Its minimum lateral distance up to "
-            f"that time is {distance_nm} NM ({distance_m:,.6f} m).",
+            (
+                f"At {finite_number(control['rate_fpm']):g} ft/min, the analytical control develops vertical "
+                f"separation after {finite_number(control['vertical_resolution_time_s']):g} s. Its minimum lateral "
+                f"distance up to that time is {distance_nm} NM ({distance_m:,.6f} m)."
+            ),
             "",
             "## Scope",
             "",
-            "These are fixed synthetic geometries, not a sample of operational traffic. "
-            "Counts across headings, widths and horizons are correlated. Varying speeds have no acceleration "
-            "constraint and both turns follow prescribed angular rates. Reference separation uses continuous-time "
-            "bounds; conflict uses actual admissible profiles checked by quadrature. "
-            f"Decisive classifications agree at {reference_settings.digits} and {reference_settings.recheck_digits} "
-            "digits, but this is not a formal floating-point proof.",
+            (
+                "These are fixed synthetic geometries, not a sample of operational traffic. "
+                "Counts across headings, widths and horizons are correlated. Varying speeds have no acceleration "
+                "constraint and both turns follow prescribed angular rates. Reference separation uses continuous-time "
+                "bounds; conflict uses actual admissible profiles checked by quadrature. "
+                f"Decisive classifications agree at {reference_settings.digits} and "
+                f"{reference_settings.recheck_digits} digits, but this is not a formal floating-point proof."
+            ),
             "",
         ]
     )

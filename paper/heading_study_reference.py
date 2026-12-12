@@ -14,6 +14,10 @@ from itertools import combinations, pairwise
 from typing import Literal
 
 import mpmath as mp
+from mpmath.ctx_mp_python import _mpf
+
+# Each mpmath context builds its own mpf class from this common real-number type.
+type MPFloat = _mpf
 
 type Model = Literal["C", "V"]
 type Classification = Literal["separated", "conflict", "unresolved"]
@@ -21,8 +25,8 @@ type Classification = Literal["separated", "conflict", "unresolved"]
 
 @dataclass(frozen=True)
 class Vector:
-    x: mp.mpf
-    y: mp.mpf
+    x: MPFloat
+    y: MPFloat
 
     def __add__(self, other: Vector) -> Vector:
         return Vector(self.x + other.x, self.y + other.y)
@@ -30,13 +34,13 @@ class Vector:
     def __sub__(self, other: Vector) -> Vector:
         return Vector(self.x - other.x, self.y - other.y)
 
-    def scale(self, factor: mp.mpf) -> Vector:
+    def scale(self, factor: MPFloat) -> Vector:
         return Vector(self.x * factor, self.y * factor)
 
-    def dot(self, other: Vector) -> mp.mpf:
+    def dot(self, other: Vector) -> MPFloat:
         return self.x * other.x + self.y * other.y
 
-    def norm(self) -> mp.mpf:
+    def norm(self) -> MPFloat:
         result = mp.sqrt(self.dot(self))
         if not isinstance(result, mp.mpf):
             raise ArithmeticError("A real squared norm must have a real square root")
@@ -67,11 +71,11 @@ class Query:
 
 @dataclass(frozen=True)
 class Path:
-    initial: mp.mpf
-    omega: mp.mpf
-    duration: mp.mpf
-    lower: mp.mpf
-    upper: mp.mpf
+    initial: MPFloat
+    omega: MPFloat
+    duration: MPFloat
+    lower: MPFloat
+    upper: MPFloat
 
     @classmethod
     def from_motion(cls, motion: Motion) -> Path:
@@ -90,14 +94,14 @@ class Path:
             mp.mpf(motion.upper_mps),
         )
 
-    def heading(self, time: mp.mpf) -> mp.mpf:
+    def heading(self, time: MPFloat) -> MPFloat:
         return self.initial + self.omega * min(time, self.duration)
 
-    def direction(self, time: mp.mpf) -> Vector:
+    def direction(self, time: MPFloat) -> Vector:
         heading = self.heading(time)
         return Vector(mp.sin(heading), mp.cos(heading))
 
-    def integral(self, left: mp.mpf, right: mp.mpf) -> Vector:
+    def integral(self, left: MPFloat, right: MPFloat) -> Vector:
         """Integrate unit direction, splitting a possible turn/straight transition."""
         active_end = min(right, self.duration)
         result = zero()
@@ -109,7 +113,7 @@ class Path:
             result = result + self.direction(right).scale(right - tail_start)
         return result
 
-    def numerical_integral(self, left: mp.mpf, right: mp.mpf) -> Vector:
+    def numerical_integral(self, left: MPFloat, right: MPFloat) -> Vector:
         times = [left, right]
         if left < self.duration < right:
             times.insert(1, self.duration)
@@ -122,9 +126,9 @@ class Path:
 
 @dataclass(frozen=True)
 class SpeedSegment:
-    left: mp.mpf
-    right: mp.mpf
-    speed: mp.mpf
+    left: MPFloat
+    right: MPFloat
+    speed: MPFloat
 
 
 @dataclass(frozen=True)
@@ -136,15 +140,15 @@ class SupportPoint:
 
 @dataclass(frozen=True)
 class Witness:
-    time: mp.mpf
+    time: MPFloat
     vertices: tuple[SupportPoint, ...]
-    weights: tuple[mp.mpf, ...]
+    weights: tuple[MPFloat, ...]
 
 
 @dataclass(frozen=True)
 class DistanceBracket:
-    lower: mp.mpf
-    upper: mp.mpf
+    lower: MPFloat
+    upper: MPFloat
     witness: Witness
 
 
@@ -171,7 +175,7 @@ class Budget:
 
 
 def aircraft_support(
-    path: Path, direction: Vector, time: mp.mpf, model: Model
+    path: Path, direction: Vector, time: MPFloat, model: Model
 ) -> tuple[Vector, tuple[SpeedSegment, ...]]:
     if time == 0:
         return zero(), ()
@@ -208,14 +212,14 @@ class ReachableSet:
     model: Model
     budget: Budget
 
-    def support(self, direction: Vector, time: mp.mpf) -> SupportPoint:
+    def support(self, direction: Vector, time: MPFloat) -> SupportPoint:
         self.budget.use_support()
         a_position, a_segments = aircraft_support(self.a, direction, time, self.model)
         b_position, b_segments = aircraft_support(self.b, direction.scale(mp.mpf(-1)), time, self.model)
         return SupportPoint(self.position + a_position - b_position, a_segments, b_segments)
 
 
-def closest_simplex(points: tuple[SupportPoint, ...]) -> tuple[Vector, tuple[SupportPoint, ...], tuple[mp.mpf, ...]]:
+def closest_simplex(points: tuple[SupportPoint, ...]) -> tuple[Vector, tuple[SupportPoint, ...], tuple[MPFloat, ...]]:
     """Exhaustive point/segment/triangle projection for at most three support points."""
     for a, b, c in combinations(points, 3):
         u, v = b.point - a.point, c.point - a.point
@@ -242,7 +246,7 @@ def closest_simplex(points: tuple[SupportPoint, ...]) -> tuple[Vector, tuple[Sup
     return projection, vertices, weights
 
 
-def fixed_time_distance(reachable: ReachableSet, time: mp.mpf, tolerance_m: mp.mpf) -> DistanceBracket:
+def fixed_time_distance(reachable: ReachableSet, time: MPFloat, tolerance_m: MPFloat) -> DistanceBracket:
     direction = (
         reachable.position.scale(-1 / reachable.position.norm())
         if reachable.position.norm()
@@ -293,8 +297,8 @@ def integrate_witness(reachable: ReachableSet, witness: Witness) -> Vector:
 class ReferenceResult:
     classification: Classification
     reason: str
-    lower_m: mp.mpf
-    upper_m: mp.mpf
+    lower_m: MPFloat
+    upper_m: MPFloat
     witness: Witness | None
     support_evaluations: int
     time_cells: int
@@ -326,12 +330,12 @@ def classify(
         best_upper = mp.inf
         best_witness: Witness | None = None
         certified_lower = mp.inf
-        cells: list[tuple[mp.mpf, int, mp.mpf, mp.mpf]] = []
+        cells: list[tuple[MPFloat, int, MPFloat, MPFloat]] = []
 
-        def result(status: Classification, reason: str, lower: mp.mpf) -> ReferenceResult:
+        def result(status: Classification, reason: str, lower: MPFloat) -> ReferenceResult:
             return ReferenceResult(status, reason, lower, best_upper, best_witness, budget.support, budget.cells)
 
-        def evaluate(time: mp.mpf) -> DistanceBracket:
+        def evaluate(time: MPFloat) -> DistanceBracket:
             nonlocal best_upper, best_witness
             bracket = fixed_time_distance(reachable, time, margin / 8)
             if bracket.upper < best_upper:
@@ -346,7 +350,7 @@ def classify(
                 return True
             return False
 
-        def add_cell(left: mp.mpf, right: mp.mpf) -> None:
+        def add_cell(left: MPFloat, right: MPFloat) -> None:
             nonlocal certified_lower
             budget.use_cell()
             bracket = evaluate((left + right) / 2)

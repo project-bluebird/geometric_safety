@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import platform
 import sys
-from typing import Any
+from typing import Any, TypedDict
 
 from matplotlib import ticker
 from matplotlib.axes import Axes
@@ -428,6 +428,11 @@ def write_row_outputs(
     raise ValueError(f"Unsupported row_output_mode={row_output_mode!r}")
 
 
+class SavedRun(TypedDict):
+    run_dir: Path
+    summary: dict[str, Any]
+
+
 def aggregate_existing_runs(
     run_dirs: list[Path],
     output_dir: Path,
@@ -436,7 +441,7 @@ def aggregate_existing_runs(
     figure_formats: tuple[str, ...],
     render_figures_from: Path | None,
 ) -> dict[str, Any]:
-    loaded = []
+    loaded: list[SavedRun] = []
     for run_dir in run_dirs:
         summary_path = run_dir / "summary.json"
         if not summary_path.exists():
@@ -577,7 +582,7 @@ def configure_manuscript_plot_style() -> None:
     )
 
 
-def validate_existing_run_summaries(loaded: list[dict[str, Any]]) -> None:
+def validate_existing_run_summaries(loaded: list[SavedRun]) -> None:
     if not loaded:
         raise ValueError("At least one existing run directory is required.")
 
@@ -1156,10 +1161,14 @@ def plot_proxy_miss(path: Path, row: dict[str, Any]) -> None:
     add_annotation_box(
         ax,
         [
-            f"Nominal: {'safe' if int(row['nominal_proxy_is_safe']) else 'unsafe'} "
-            f"({float(row['nominal_proxy_margin_m']) / NMI_TO_M:+.2f} NMI)",
-            f"Bounded model: {'safe' if int(row['reference_is_safe']) else 'unsafe'} "
-            f"({float(row['reference_margin_m']) / NMI_TO_M:+.2f} NMI)",
+            (
+                f"Nominal: {'safe' if int(row['nominal_proxy_is_safe']) else 'unsafe'} "
+                f"({float(row['nominal_proxy_margin_m']) / NMI_TO_M:+.2f} NMI)"
+            ),
+            (
+                f"Bounded model: {'safe' if int(row['reference_is_safe']) else 'unsafe'} "
+                f"({float(row['reference_margin_m']) / NMI_TO_M:+.2f} NMI)"
+            ),
         ],
         anchor="lower_left",
     )

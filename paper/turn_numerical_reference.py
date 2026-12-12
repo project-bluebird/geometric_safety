@@ -11,17 +11,17 @@ import itertools
 
 import mpmath as mp
 
-from paper.numerical_validation import ReferenceCertificate, SerialisedTurnCase, TurnCase
+from paper.numerical_validation import MPFloat, ReferenceCertificate, SerialisedTurnCase, TurnCase
 
-type ReferenceAircraft = tuple[mp.mpf, mp.mpf, mp.mpf, tuple[mp.mpf, mp.mpf], mp.mpf, mp.mpf]
+type ReferenceAircraft = tuple[MPFloat, MPFloat, MPFloat, tuple[MPFloat, MPFloat], MPFloat, MPFloat]
 
 
-def turn(h: mp.mpf, target: mp.mpf, rate: mp.mpf) -> tuple[mp.mpf, mp.mpf]:
+def turn(h: MPFloat, target: MPFloat, rate: MPFloat) -> tuple[MPFloat, MPFloat]:
     angle = (target - h + 180) % 360 - 180
     return angle, abs(angle / rate) if angle else mp.mpf(0)
 
 
-def basis(h: mp.mpf, target: mp.mpf, rate: mp.mpf, t: mp.mpf) -> tuple[mp.mpf, mp.mpf]:
+def basis(h: MPFloat, target: MPFloat, rate: MPFloat, t: MPFloat) -> tuple[MPFloat, MPFloat]:
     angle, duration = turn(h, target, rate)
     if not angle:
         return t * mp.sin(mp.radians(target)), t * mp.cos(mp.radians(target))
@@ -36,7 +36,7 @@ def basis(h: mp.mpf, target: mp.mpf, rate: mp.mpf, t: mp.mpf) -> tuple[mp.mpf, m
     return x + straight * mp.sin(mp.radians(target)), y + straight * mp.cos(mp.radians(target))
 
 
-def distance(points: list[tuple[mp.mpf, mp.mpf]]) -> mp.mpf:
+def distance(points: list[tuple[MPFloat, MPFloat]]) -> MPFloat:
     """Distance to a convex hull via all triangles and all line segments.
 
     With four corners, exhaustive barycentric membership avoids reproducing
@@ -64,7 +64,7 @@ def distance(points: list[tuple[mp.mpf, mp.mpf]]) -> mp.mpf:
 def certificate(case: TurnCase | SerialisedTurnCase, t0: float, t1: float, dps: int = 80) -> ReferenceCertificate:
     """Reference lower bound, envelope and residual before a numerical guard."""
     with mp.workdps(dps):
-        q: dict[str, mp.mpf] = {k: mp.mpf(v) for k, v in case.items() if isinstance(v, (float, int))}
+        q: dict[str, MPFloat] = {k: mp.mpf(v) for k, v in case.items() if isinstance(v, (float, int))}
         left, right = mp.mpf(t0), mp.mpf(t1)
         knot = mp.mpf(1852) / 3600
         aircraft: list[ReferenceAircraft] = []
@@ -77,7 +77,7 @@ def certificate(case: TurnCase | SerialisedTurnCase, t0: float, t1: float, dps: 
             angle, duration = turn(h, target, rate)
             aircraft.append((h, target, rate, speeds, angle, duration))
         position = tuple(mp.mpf(float(v)) for v in case["rel_pos0"])
-        distances: list[mp.mpf] = []
+        distances: list[MPFloat] = []
         for t in (left, right):
             a, b = aircraft
             ba, bb = basis(a[0], a[1], a[2], t), basis(b[0], b[1], b[2], t)
@@ -88,7 +88,7 @@ def certificate(case: TurnCase | SerialisedTurnCase, t0: float, t1: float, dps: 
             distances.append(distance(points))
         breaks = sorted({left, right} | {a[5] for a in aircraft if left < a[5] < right})
 
-        def heading(a: ReferenceAircraft, t: mp.mpf) -> mp.mpf:
+        def heading(a: ReferenceAircraft, t: MPFloat) -> MPFloat:
             h, target, rate, _, angle, duration = a
             return h + mp.sign(angle) * abs(rate) * min(t, duration) if angle else target
 
@@ -99,7 +99,7 @@ def certificate(case: TurnCase | SerialisedTurnCase, t0: float, t1: float, dps: 
             dr = heading(a, rgt) - heading(b, rgt)
             anti = 180 + 360 * mp.ceil((min(dl, dr) - 180) / 360) <= max(dl, dr)
             for sa, sb in itertools.product(a[3], b[3]):
-                candidates: list[mp.mpf] = []
+                candidates: list[MPFloat] = []
                 for d in (dl, dr):
                     squared = max(mp.mpf(0), sa * sa + sb * sb - 2 * sa * sb * mp.cos(mp.radians(d)))
                     speed = mp.sqrt(squared)

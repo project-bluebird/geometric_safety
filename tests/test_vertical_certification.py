@@ -39,12 +39,12 @@ def test_large_absolute_levels_cannot_hide_a_joint_separation_loss() -> None:
     )
     # A has levelled at FL120 relative to the common offset. B reaches FL130
     # at 841.5 s. Before then both declared separation conditions can fail.
-    witness_time = Fraction.from_float(early_time + 0.1)
-    assert Fraction.from_float(initial_distance) - witness_time < 1000
+    witness_time = Fraction(early_time + 0.1)
+    assert Fraction(initial_distance) - witness_time < 1000
     assert Fraction(-41, 4) + witness_time / 6 - 120 < 10
     assert result.status == "unresolved"
     if result.vertical_resolution_time_s is not None:
-        assert Fraction.from_float(result.vertical_resolution_time_s) >= Fraction(1683, 2)
+        assert Fraction(result.vertical_resolution_time_s) >= Fraction(1683, 2)
 
 
 def test_grid_tolerance_cannot_replace_the_requested_vertical_gap() -> None:
@@ -170,14 +170,14 @@ def test_returned_boundaries_enclose_an_independent_high_precision_model() -> No
             continue
         with localcontext() as context:
             context.prec = 1200
-            distance = Decimal.from_float(rate) * Decimal.from_float(resolution) / 6000
+            distance = Decimal(rate) * Decimal(resolution) / 6000
             bands: list[tuple[Decimal, Decimal]] = []
             for current_fl, selected_fl in (levels[:2], levels[2:]):
-                current, selected = Decimal.from_float(current_fl), Decimal.from_float(selected_fl)
+                current, selected = Decimal(current_fl), Decimal(selected_fl)
                 displacement = min(abs(selected - current), distance)
                 level = current + displacement if selected >= current else current - displacement
                 bands.append((min(level, selected), max(level, selected)))
             gap = max(bands[0][0] - bands[1][1], bands[1][0] - bands[0][1])
-            assert gap >= Decimal.from_float(required), (levels, rate, required, resolution, gap)
+            assert gap >= Decimal(required), (levels, rate, required, resolution, gap)
         verified += 1
     assert verified > 100

@@ -270,7 +270,7 @@ if __name__ == "__main__":
             )
 
             traj_sample_count = min(361, max(161, int(spatial_focus_end_s / 1.5) + 1))
-            traj_times_s = np.linspace(0.0, spatial_focus_end_s, traj_sample_count)
+            traj_times_s = np.linspace(0.0, spatial_focus_end_s, traj_sample_count, dtype=np.float64)
             if 0.0 < closest_time < spatial_focus_end_s:
                 traj_times_s = np.unique(np.concatenate((traj_times_s, np.asarray([closest_time], dtype=np.float64))))
 

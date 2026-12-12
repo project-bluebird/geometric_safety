@@ -74,7 +74,9 @@ def test_summary_identifies_acceptance_without_decisive_reference(tmp_path: Path
     )
     protocol["pair_scenes"] = [scene]
     protocol["multi_traffic_scenes"] = [{"id": "PARALLEL", "pairs": ["CROSSING"]}]
-    protocol["target_headings_deg"], protocol["speed_half_widths_kt"], protocol["horizon_s"] = [90], [0], [1]
+    protocol["target_headings_deg"] = [90]
+    protocol["speed_half_widths_kt"] = [0]
+    protocol["horizon_s"] = [1]
     protocol["query_count_per_model"] = 1
     # Further subdivision cannot resolve a constant distance inside the exclusion
     # band. Keep this reporting regression from exhausting the full study budget.
@@ -121,7 +123,9 @@ def test_summary_identifies_constant_acceptance_without_decisive_reference(tmp_p
     scene["traffic_target_heading_deg"] = 30
     protocol["pair_scenes"] = [scene]
     protocol["multi_traffic_scenes"] = [{"id": "TURNING", "pairs": ["CROSSING"]}]
-    protocol["target_headings_deg"], protocol["speed_half_widths_kt"], protocol["horizon_s"] = [110], [10], [180]
+    protocol["target_headings_deg"] = [110]
+    protocol["speed_half_widths_kt"] = [10]
+    protocol["horizon_s"] = [180]
     protocol["query_count_per_model"] = 1
     protocol["complete_menu_count"] = 1
     protocol["pair_checks_per_complete_menu"] = 1
