@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numba
 import numpy as np
 
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.relevant_aircraft import (
     _relative_position_hull_at_time,
     catch_up_projection_interval_with_turns,
@@ -286,20 +287,9 @@ if __name__ == "__main__":
             if 0.0 < closest_time < proj_s:
                 curve_times_s = np.unique(np.concatenate((curve_times_s, np.asarray([closest_time], dtype=np.float64))))
 
-            envelope_distances_m = envelope_distance_curve(
-                rel_pos0=rel_pos0,
-                a_heading0_deg=a_h0,
-                a_target_heading_deg=a_ht,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_h0,
-                b_target_heading_deg=b_ht,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                times_s=curve_times_s,
-            )
+            a_motion = Motion(prepare_turn(a_h0, a_ht, a_turn_rate_deg_sec), a_min_speed_mps, a_max_speed_mps)
+            b_motion = Motion(prepare_turn(b_h0, b_ht, b_turn_rate_deg_sec), b_min_speed_mps, b_max_speed_mps)
+            envelope_distances_m = envelope_distance_curve(rel_pos0, a_motion, b_motion, curve_times_s)
             a_curve_nom = sample_trajectory_xy(a_xy0, a_h0, a_ht, a_nom_speed_mps, a_turn_rate_deg_sec, curve_times_s)
             b_curve_nom = sample_trajectory_xy(b_xy0, b_h0, b_ht, b_nom_speed_mps, b_turn_rate_deg_sec, curve_times_s)
             nominal_distances_m = np.linalg.norm(a_curve_nom - b_curve_nom, axis=1)
@@ -315,20 +305,7 @@ if __name__ == "__main__":
             b_pos_min, b_pos_nom, b_pos_max = speed_segment_at_time(
                 b_xy0, b_h0, b_ht, b_turn_rate_deg_sec, b_nom_speed_mps, b_min_speed_mps, b_max_speed_mps, closest_time
             )
-            rel_hull = _relative_position_hull_at_time(
-                rel_pos0=rel_pos0,
-                a_heading0_deg=a_h0,
-                a_target_heading_deg=a_ht,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_h0,
-                b_target_heading_deg=b_ht,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                t_s=closest_time,
-            )
+            rel_hull = _relative_position_hull_at_time(rel_pos0, a_motion, b_motion, closest_time)
             origin = np.zeros(2, dtype=np.float64)
             rel_nom = a_pos_nom - b_pos_nom  # pyright: ignore[reportOperatorIssue]
             rel_closest_point, _ = closest_point_on_convex_polygon(origin, rel_hull)

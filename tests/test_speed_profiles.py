@@ -16,30 +16,19 @@ from geometric_safety import (
     certify_heading_separation_with_vertical,
 )
 from geometric_safety._speed_profiles import (
-    Parameters,
     certify_speed_profiles,
     directional_interval,
     heading_interval,
     minimum_projection,
-    prepare_motion,
     projection_integrals,
 )
+from geometric_safety.heading import _prepare_motion
 from geometric_safety.util import EARTH_RADIUS_IN_METERS
 
 
 def _stationary() -> HeadingMotion:
     return HeadingMotion(
         heading0_deg=0.0, target_heading_deg=0.0, turn_rate_deg_s=0.0, speed_min_mps=0.0, speed_max_mps=0.0
-    )
-
-
-def _parameters(motion: HeadingMotion) -> Parameters:
-    return prepare_motion(
-        motion.heading0_deg,
-        motion.target_heading_deg,
-        motion.turn_rate_deg_s,
-        motion.speed_min_mps,
-        motion.speed_max_mps,
     )
 
 
@@ -70,7 +59,7 @@ def test_projection_integrals_match_independent_quadrature(headings: tuple[float
         east, north = _direction(motion, t)
         return 0.6 * east - 0.8 * north
 
-    signed, absolute = projection_integrals(_parameters(motion), normal, time)
+    signed, absolute = projection_integrals(_prepare_motion(motion), normal, time)
     assert signed == pytest.approx(_integrate(motion, projected, time), abs=1e-7)
     assert absolute == pytest.approx(_integrate(motion, lambda t: abs(projected(t)), time), abs=1e-7)
 
@@ -90,7 +79,7 @@ def test_projection_minimum_selects_each_aircrafts_speed_independently() -> None
         values = motion.speed_min_mps * projected, motion.speed_max_mps * projected
         return min(values) if minimise else max(values)
 
-    pa, pb = _parameters(a), _parameters(b)
+    pa, pb = _prepare_motion(a), _prepare_motion(b)
     for time in (25.0, 100.0, 300.0):
         expected = 5000.0 + _integrate(a, lambda t: component(a, t, True), time)
         expected -= _integrate(b, lambda t: component(b, t, False), time)
@@ -104,7 +93,7 @@ def test_projection_minimum_selects_each_aircrafts_speed_independently() -> None
 
 def test_interval_bound_covers_projection_dip_between_safe_endpoints() -> None:
     a = replace(_stationary(), target_heading_deg=180.0, turn_rate_deg_s=90.0, speed_min_mps=1.0, speed_max_mps=1.0)
-    pa, pb = _parameters(a), _parameters(_stationary())
+    pa, pb = _prepare_motion(a), _prepare_motion(_stationary())
     position = np.array([0.0, -100.0])
     bound = directional_interval(position, pa, pb, np.array([0.0, -1.0]), heading_interval(pa, pb, 0.0, 2.0))
     assert bound <= 100.0 - 2.0 / math.pi
@@ -119,7 +108,9 @@ def test_large_equivalent_headings_do_not_certify_interior_collision(heading: fl
         _stationary(), heading0_deg=heading, target_heading_deg=heading, speed_min_mps=1.0, speed_max_mps=1.0
     )
     position = -50.0 * np.array(_direction(moving, 0.0))
-    result = certify_speed_profiles(position, _parameters(moving), _parameters(_stationary()), 100.0, 26.0, 3.0, 4096)
+    result = certify_speed_profiles(
+        position, _prepare_motion(moving), _prepare_motion(_stationary()), 100.0, 26.0, 3.0, 4096
+    )
     assert not result[0]
     assert all(math.isnan(value) for value in result[1:])
 
@@ -128,11 +119,11 @@ def test_finite_slow_turn_does_not_evaluate_infinite_turn_endpoint() -> None:
     motion = replace(
         _stationary(), target_heading_deg=90.0, turn_rate_deg_s=1e-308, speed_min_mps=1.0, speed_max_mps=1.0
     )
-    parameters = _parameters(motion)
-    assert math.isinf(parameters.duration)
+    parameters = _prepare_motion(motion)
+    assert math.isinf(parameters.turn.duration_s)
     assert projection_integrals(parameters, np.array([0.0, 1.0]), 100.0) == pytest.approx((100.0, 100.0))
     accepted, bound, left, right = certify_speed_profiles(
-        np.array([1000.0, 0.0]), parameters, _parameters(_stationary()), 100.0, 925.0, 3.0, 4096
+        np.array([1000.0, 0.0]), parameters, _prepare_motion(_stationary()), 100.0, 925.0, 3.0, 4096
     )
     assert accepted
     assert bound >= 925.0
@@ -243,7 +234,7 @@ def test_accepted_profile_bound_subtracts_all_declared_errors() -> None:
 def test_exhaustion_returns_no_partial_profile_bound() -> None:
     a, b = _overtaking()
     accepted, bound, left, right = certify_speed_profiles(
-        np.array([-11112.0, -3704.0]), _parameters(a), _parameters(b), 180.0, 9285.0, 3.0, 0
+        np.array([-11112.0, -3704.0]), _prepare_motion(a), _prepare_motion(b), 180.0, 9285.0, 3.0, 0
     )
     assert not accepted
     assert all(math.isnan(value) for value in (bound, left, right))
@@ -252,7 +243,7 @@ def test_exhaustion_returns_no_partial_profile_bound() -> None:
 def test_accepted_subinterval_cannot_hide_an_unchecked_collision_interval() -> None:
     moving = replace(_stationary(), heading0_deg=90.0, target_heading_deg=90.0, speed_min_mps=1.0, speed_max_mps=1.0)
     position = np.array([-25.0, 0.0])
-    a, b = _parameters(moving), _parameters(_stationary())
+    a, b = _prepare_motion(moving), _prepare_motion(_stationary())
     # The stack visits the separated second half before the first half, which
     # contains an attained collision at 25 s. Two cells exhaust the budget there.
     assert directional_interval(position, a, b, np.array([1.0, 0.0]), heading_interval(a, b, 50.0, 100.0)) >= 5.0
@@ -370,7 +361,7 @@ def test_final_track_direction_certifies_analytical_clearance(
         position = -position
     horizon = duration + 170.0
     accepted, bound, left, right = certify_speed_profiles(
-        position, _parameters(a), _parameters(b), horizon, clearance - 5.0, 3.0, 1
+        position, _prepare_motion(a), _prepare_motion(b), horizon, clearance - 5.0, 3.0, 1
     )
     assert accepted
     assert bound == pytest.approx(clearance, abs=1e-8)

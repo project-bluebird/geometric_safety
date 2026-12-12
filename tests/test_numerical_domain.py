@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.heading import HeadingMotion, certify_heading_separation
 
 
@@ -22,7 +23,11 @@ def _stationary() -> HeadingMotion:
 
 def test_distinct_subpicosecond_interval_has_nonzero_lipschitz_bound() -> None:
     assert ra._interval_local_lipschitz_mps(
-        0.0, 90.0, 9e14, 1e12, 1e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1e-13, 1e12
+        Motion(prepare_turn(0.0, 90.0, 9e14), 1e12, 1e12),
+        Motion(prepare_turn(0.0, 0.0, 0.0), 0.0, 0.0),
+        0.0,
+        1e-13,
+        1e12,
     ) == pytest.approx(1e12)
 
 
@@ -110,6 +115,32 @@ def test_numerical_domain_retains_guard_resolution() -> None:
     assert not ra._geometry_within_numerical_domain(np.array([outside, 0.0]), 0.0, limit)
     assert not ra._geometry_within_numerical_domain(np.zeros(2), 0.0, outside)
     assert not ra._geometry_within_numerical_domain(np.array([0.75 * limit, 0.0]), 0.5 * limit, 1.0)
+
+
+@pytest.mark.parametrize(("travel_allowance", "expected"), [(125.0, "unresolved"), (155.0, "certified_safe")])
+def test_turn_domain_includes_the_enlarged_speed_hull(travel_allowance: float, expected: str) -> None:
+    # The declared pair travels at most 100 m in one second. A's shared
+    # half-width adds 50 m to B's maximum travel in the base calculation.
+    a = HeadingMotion(
+        heading0_deg=0.0, target_heading_deg=45.0, turn_rate_deg_s=3.0, speed_min_mps=0.0, speed_max_mps=100.0
+    )
+    result = certify_heading_separation(
+        (0.0, ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance),
+        a,
+        _stationary(),
+        separation_threshold_m=9260.0,
+        horizon_s=1.0,
+    )
+    assert result.status == expected
+    if expected == "unresolved":
+        assert result.reason == "enlarged speed hull exceeds numerical range"
+        assert result.base_min_distance_m is None
+    else:
+        # A can stay still while the enlarged B interval admits 50 m/s north.
+        assert result.base_closest_time_s == 1.0
+        assert result.base_min_distance_m == pytest.approx(
+            ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance - 50.0, abs=1e-8
+        )
 
 
 @pytest.mark.parametrize("outside", [False, True])

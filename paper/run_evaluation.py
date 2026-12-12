@@ -23,7 +23,6 @@ import matplotlib.pyplot as plt
 import numba
 import numpy as np
 
-from geometric_safety import relevant_aircraft as ra
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M
 from paper.evaluation import (
     COARSE_PROXY_DT_S,
@@ -46,6 +45,7 @@ from paper.evaluation import (
     select_narrative_scenarios,
     warm_up_numba,
 )
+from scripts.demo_utils import sample_trajectory_xy
 
 SUITE_PROFILES = {
     "paper": {"straight_n": 50_000, "mixed_turn_n": 20_000, "near_threshold_n": 5_000},
@@ -1509,11 +1509,7 @@ def nominal_path(encounter: Encounter, *, aircraft: str, times_s: np.ndarray) ->
         turn_rate_deg_sec = encounter.b_turn_rate_deg_sec
         speed_mps = encounter.b_speed_kt * KT_TO_MPS
         origin = np.array([-encounter.rel_east_m, -encounter.rel_north_m], dtype=np.float64)
-    path = np.empty((times_s.shape[0], 2), dtype=np.float64)
-    for i, t_s in enumerate(times_s):
-        disp = speed_mps * ra._turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, float(t_s))
-        path[i] = origin + disp
-    return path
+    return sample_trajectory_xy(origin, heading0_deg, target_heading_deg, speed_mps, turn_rate_deg_sec, times_s)
 
 
 def plot_heatmap_source_panel(

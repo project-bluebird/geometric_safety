@@ -20,7 +20,7 @@ from geometric_safety.relevant_aircraft import (
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
     _geometry_within_numerical_domain,
     _lateral_parameters_within_numerical_range,
-    _validate_deviation_envelope,
+    _prepare_deviation_bounds,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
 )
@@ -429,7 +429,7 @@ def catch_up_projection_interval_with_turns_and_vertical(
     """
     _validate_heading_and_rate(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec)
     _validate_heading_and_rate(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec)
-    _validate_deviation_envelope(0.0, 0.0, turn_speed_schedule_uncertainty_kt, 0.0, 0.0)
+    _prepare_deviation_bounds(0.0, 0.0, turn_speed_schedule_uncertainty_kt, 0.0, 0.0)
     if not _lateral_parameters_within_numerical_range(
         a_speed_kt, b_speed_kt, speed_diff_kt, projection_time_s, separation_threshold_m
     ):

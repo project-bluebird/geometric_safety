@@ -50,7 +50,7 @@ With u(h) = (sin h, cos h), position at a fixed speed s is
     b(t) = integral_0^t u(h(xi)) d xi.
 
 The heading changes linearly during the turn and stays fixed afterwards.
-_turn_displacement_basis integrates the rotating unit vector analytically,
+_motion.displacement_basis integrates the rotating unit vector analytically,
 then adds (t - tau) u(h_T) after the turn. Position is affine in speed, so the
 relative-position set at a chosen time is
 
@@ -119,23 +119,30 @@ explicit diagnostic kinds should use the heading interface.
 """
 
 import math
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from geometric_safety._motion import (
+    Motion,
+    displacement_basis,
+    heading_at_time_deg,
+    heading_range_rad,
+    motion_from_knots,
+    motion_from_mps,
+    prepare_turn,
+)
 from geometric_safety._numeric import _difference_of_products
 from geometric_safety.util import (
     DEG_TO_RAD,
     KT_TO_MPS,
     _project_point_on_convex_polygon,
-    clip_value,
     closest_point_on_convex_polygon,
     convex_hull,
     heading_to_unit_vector,
     latlon_to_local_xy,
-    shortest_turn_parameters,
     small_convex_hull,
     speed_bounds_mps,
 )
@@ -646,93 +653,8 @@ def _turn_displacement_basis(
     turn_rate_deg_sec: float,
     t_s: float,
 ) -> NDArray[np.float64]:
-    """
-    Return the unit-speed displacement basis up to time `t_s`.
-
-    The returned vector has units of seconds; multiplying by a speed in m/s gives a
-    displacement in metres. Every nonzero instructed turn is retained. A changed
-    target with a zero turn rate is invalid.
-
-    Notes
-    -----
-    If the aircraft turns at fixed rate until the target heading is reached and then
-    flies straight, its position can be written as
-
-        p(t; s) = p(0) + s b(t),
-
-    where `s` is the chosen constant speed and `b(t)` is this basis vector. This
-    separation between speed and heading profile is what makes the fixed-time reachable
-    set affine in speed.
-    """
-    out = np.empty(2, dtype=np.float64)
-    turn_angle_deg, signed_turn_rate_deg_sec, turn_duration_s = shortest_turn_parameters(
-        heading0_deg, target_heading_deg, turn_rate_deg_sec
-    )
-
-    if turn_angle_deg == 0.0:
-        d = heading_to_unit_vector(target_heading_deg)
-        out[0] = d[0] * t_s
-        out[1] = d[1] * t_s
-        return out
-
-    # The sign of the heading difference chooses left vs. right turn; the magnitude of
-    # the supplied turn rate gives the angular speed.
-    signed_turn_rate_rad_per_s = signed_turn_rate_deg_sec * DEG_TO_RAD
-    turn_time_s = clip_value(t_s, 0.0, turn_duration_s)
-    heading0_rad = np.fmod(heading0_deg, 360.0) * DEG_TO_RAD
-    half_sweep = 0.5 * signed_turn_rate_rad_per_s * turn_time_s
-    # The chord has the midpoint heading and length t * sinc(half_sweep).
-    # This avoids subtracting almost equal trigonometric values or dividing by rate.
-    sinc = math.sin(half_sweep) / half_sweep if half_sweep != 0.0 else 1.0
-    chord_length = turn_time_s * sinc
-    out[0] = chord_length * math.sin(heading0_rad + half_sweep)
-    out[1] = chord_length * math.cos(heading0_rad + half_sweep)
-
-    # If the requested time extends past the turn, append the straight segment flown
-    # on the target heading.
-    if t_s > turn_duration_s:
-        d = heading_to_unit_vector(target_heading_deg)
-        straight_time_s = t_s - turn_duration_s
-        out[0] += d[0] * straight_time_s
-        out[1] += d[1] * straight_time_s
-
-    return out
-
-
-@numba.njit(cache=True, fastmath=True)
-def _heading_at_time_from_turn_parameters(
-    heading0_deg: float,
-    target_heading_deg: float,
-    signed_turn_rate_deg_sec: float,
-    turn_duration_s: float,
-    t_s: float,
-) -> float:
-    """Continue a reduced initial heading without wrapping during the turn."""
-    if signed_turn_rate_deg_sec == 0.0:
-        return np.fmod(target_heading_deg, 360.0)
-    return np.fmod(heading0_deg, 360.0) + signed_turn_rate_deg_sec * clip_value(t_s, 0.0, turn_duration_s)
-
-
-@numba.njit(cache=True, fastmath=True)
-def _unwrapped_heading_deg_at_time(
-    heading0_deg: float,
-    target_heading_deg: float,
-    turn_rate_deg_sec: float,
-    t_s: float,
-) -> float:
-    """
-    Return the deterministic heading profile value at time `t_s` without angle wrapping.
-
-    The unwrapped representation is useful for interval-local Lipschitz bounds because
-    relative heading then varies piecewise linearly in time. A wrapped heading would
-    introduce artificial discontinuities at 0/360 deg.
-    """
-    _, signed_turn_rate_deg_sec, turn_duration_s = shortest_turn_parameters(
-        heading0_deg, target_heading_deg, turn_rate_deg_sec
-    )
-    return _heading_at_time_from_turn_parameters(
-        heading0_deg, target_heading_deg, signed_turn_rate_deg_sec, turn_duration_s, t_s
-    )
+    """Evaluate one displacement for the pointwise analysis and plotting tools."""
+    return displacement_basis(prepare_turn(heading0_deg, target_heading_deg, turn_rate_deg_sec), t_s)
 
 
 @numba.njit(cache=True, fastmath=True)
@@ -787,16 +709,8 @@ def _max_relative_speed_on_linear_heading_interval(
 
 @numba.njit(cache=True, fastmath=True)
 def _interval_local_lipschitz_mps(
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
+    a: Motion,
+    b: Motion,
     t0_s: float,
     t1_s: float,
     global_lipschitz_mps: float,
@@ -827,66 +741,20 @@ def _interval_local_lipschitz_mps(
     if t1_s <= t0_s:
         return 0.0
 
-    breakpoints = np.empty(4, dtype=np.float64)
-    breakpoint_count = 0
-    breakpoints[breakpoint_count] = t0_s
-    breakpoint_count += 1
-
-    a_turn_angle_deg, a_signed_rate_deg_sec, a_turn_end_s = shortest_turn_parameters(
-        a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec
-    )
-    if a_turn_angle_deg != 0.0 and t0_s < a_turn_end_s < t1_s:
-        breakpoints[breakpoint_count] = a_turn_end_s
-        breakpoint_count += 1
-
-    b_turn_angle_deg, b_signed_rate_deg_sec, b_turn_end_s = shortest_turn_parameters(
-        b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec
-    )
-    if b_turn_angle_deg != 0.0 and t0_s < b_turn_end_s < t1_s:
-        breakpoints[breakpoint_count] = b_turn_end_s
-        breakpoint_count += 1
-
-    breakpoints[breakpoint_count] = t1_s
-    breakpoint_count += 1
-
-    # Sort and deduplicate the small breakpoint list.
-    for i in range(breakpoint_count):
-        min_i = i
-        for j in range(i + 1, breakpoint_count):
-            if breakpoints[j] < breakpoints[min_i]:
-                min_i = j
-        tmp = breakpoints[i]
-        breakpoints[i] = breakpoints[min_i]
-        breakpoints[min_i] = tmp
-
+    # The two turn completions are the only possible interior breakpoints.
+    # Clip each to the interval and skip duplicates without a time tolerance.
+    first = min(a.turn.duration_s, b.turn.duration_s)
+    last = max(a.turn.duration_s, b.turn.duration_s)
     best = 0.0
-    unique_breakpoints = np.empty(4, dtype=np.float64)
-    unique_count = 0
-    for i in range(breakpoint_count):
-        # Every distinct endpoint matters, even when the interval is very short.
-        if unique_count == 0 or breakpoints[i] != unique_breakpoints[unique_count - 1]:
-            unique_breakpoints[unique_count] = breakpoints[i]
-            unique_count += 1
-
-    for i in range(unique_count - 1):
-        left_t_s = unique_breakpoints[i]
-        right_t_s = unique_breakpoints[i + 1]
-        if right_t_s <= left_t_s:
+    left = t0_s
+    delta_left_deg = heading_at_time_deg(a.turn, left) - heading_at_time_deg(b.turn, left)
+    for end in (first, last, t1_s):
+        right = min(end, t1_s)
+        if right <= left:
             continue
-
-        delta_left_deg = _heading_at_time_from_turn_parameters(
-            a_heading0_deg, a_target_heading_deg, a_signed_rate_deg_sec, a_turn_end_s, left_t_s
-        ) - _heading_at_time_from_turn_parameters(
-            b_heading0_deg, b_target_heading_deg, b_signed_rate_deg_sec, b_turn_end_s, left_t_s
-        )
-        delta_right_deg = _heading_at_time_from_turn_parameters(
-            a_heading0_deg, a_target_heading_deg, a_signed_rate_deg_sec, a_turn_end_s, right_t_s
-        ) - _heading_at_time_from_turn_parameters(
-            b_heading0_deg, b_target_heading_deg, b_signed_rate_deg_sec, b_turn_end_s, right_t_s
-        )
-
-        for a_speed_mps in (a_min_speed_mps, a_max_speed_mps):
-            for b_speed_mps in (b_min_speed_mps, b_max_speed_mps):
+        delta_right_deg = heading_at_time_deg(a.turn, right) - heading_at_time_deg(b.turn, right)
+        for a_speed_mps in (a.min_mps, a.max_mps):
+            for b_speed_mps in (b.min_mps, b.max_mps):
                 cand = _max_relative_speed_on_linear_heading_interval(
                     a_speed_mps,
                     b_speed_mps,
@@ -897,6 +765,8 @@ def _interval_local_lipschitz_mps(
                     best = cand
                     if best >= global_lipschitz_mps:
                         return global_lipschitz_mps
+        left = right
+        delta_left_deg = delta_right_deg
 
     return min(best, global_lipschitz_mps)
 
@@ -904,16 +774,8 @@ def _interval_local_lipschitz_mps(
 @numba.njit(cache=True, fastmath=True)
 def _relative_position_corners_at_time(
     rel_pos0: np.ndarray,
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
+    a: Motion,
+    b: Motion,
     t_s: float,
 ) -> np.ndarray:
     """
@@ -928,84 +790,35 @@ def _relative_position_corners_at_time(
     np.ndarray
         Four speed corners, including duplicates or collinear points.
     """
-    a_basis = _turn_displacement_basis(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec, t_s)
-    b_basis = _turn_displacement_basis(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec, t_s)
     return _speed_rectangle_corner_points(
         base=rel_pos0,
-        a_basis=a_basis,
-        a_min_speed=a_min_speed_mps,
-        a_max_speed=a_max_speed_mps,
-        b_basis=b_basis,
-        b_min_speed=b_min_speed_mps,
-        b_max_speed=b_max_speed_mps,
+        a_basis=displacement_basis(a.turn, t_s),
+        a_min_speed=a.min_mps,
+        a_max_speed=a.max_mps,
+        b_basis=displacement_basis(b.turn, t_s),
+        b_min_speed=b.min_mps,
+        b_max_speed=b.max_mps,
         include_origin=False,
     )
 
 
 @numba.njit(cache=True, fastmath=True)
 def _relative_position_hull_at_time(
-    rel_pos0: np.ndarray,
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
-    t_s: float,
-) -> np.ndarray:
-    """Exact fixed-time hull with duplicate and collinear corners removed."""
-    return small_convex_hull(
-        _relative_position_corners_at_time(
-            rel_pos0,
-            a_heading0_deg,
-            a_target_heading_deg,
-            a_turn_rate_deg_sec,
-            a_min_speed_mps,
-            a_max_speed_mps,
-            b_heading0_deg,
-            b_target_heading_deg,
-            b_turn_rate_deg_sec,
-            b_min_speed_mps,
-            b_max_speed_mps,
-            t_s,
-        )
-    )
+    rel_pos0: NDArray[np.float64], a: Motion, b: Motion, t_s: float
+) -> NDArray[np.float64]:
+    """Fixed-time hull with duplicate and collinear corners removed."""
+    return small_convex_hull(_relative_position_corners_at_time(rel_pos0, a, b, t_s))
 
 
 @numba.njit(cache=True, fastmath=True)
 def _sample_relative_hull_at_time(
     rel_pos0: np.ndarray,
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
+    a: Motion,
+    b: Motion,
     t_s: float,
 ) -> tuple[float, NDArray[np.float64], NDArray[np.float64]]:
     """Retain the corners and closest point for interval certification."""
-    points = _relative_position_corners_at_time(
-        rel_pos0,
-        a_heading0_deg,
-        a_target_heading_deg,
-        a_turn_rate_deg_sec,
-        a_min_speed_mps,
-        a_max_speed_mps,
-        b_heading0_deg,
-        b_target_heading_deg,
-        b_turn_rate_deg_sec,
-        b_min_speed_mps,
-        b_max_speed_mps,
-        t_s,
-    )
+    points = _relative_position_corners_at_time(rel_pos0, a, b, t_s)
     closest, distance = closest_point_on_convex_polygon(np.zeros(2), small_convex_hull(points))
     return distance, points, closest
 
@@ -1025,29 +838,17 @@ def _min_distance_to_relative_hull_at_time(
     b_max_speed_mps: float,
     t_s: float,
 ) -> float:
+    """Evaluate one constant-speed hull with scalar inputs from Python.
+
+    Keep preparation inside the compiled call for isolated samples. Sweeps
+    over a time grid reuse the motions in _sample_relative_hull_at_time.
     """
-    Return the exact worst-case relative distance at time `t_s`.
-
-    This is the distance from the origin to the fixed-time reachable relative-position
-    hull produced by `_relative_position_hull_at_time`.
-    """
-    return _sample_relative_hull_at_time(
-        rel_pos0,
-        a_heading0_deg,
-        a_target_heading_deg,
-        a_turn_rate_deg_sec,
-        a_min_speed_mps,
-        a_max_speed_mps,
-        b_heading0_deg,
-        b_target_heading_deg,
-        b_turn_rate_deg_sec,
-        b_min_speed_mps,
-        b_max_speed_mps,
-        t_s,
-    )[0]
+    a = motion_from_mps(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec, a_min_speed_mps, a_max_speed_mps)
+    b = motion_from_mps(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec, b_min_speed_mps, b_max_speed_mps)
+    return _sample_relative_hull_at_time(rel_pos0, a, b, t_s)[0]
 
 
-@numba.njit(cache=True, fastmath=True)
+@numba.njit(cache=True, fastmath=False)
 def _interval_distance_lower_bound(start_dist_m: float, end_dist_m: float, lipschitz_mps: float, dt_s: float) -> float:
     """
     Lower bound the minimum of an L-Lipschitz distance function over an interval.
@@ -1059,30 +860,9 @@ def _interval_distance_lower_bound(start_dist_m: float, end_dist_m: float, lipsc
     still above the separation threshold, the whole interval can be declared safe
     without any additional sampling inside it.
     """
+    # Keep the product and subtraction separate so the two compiled entry
+    # points round the reported bound in the same way.
     return max(0.0, 0.5 * (start_dist_m + end_dist_m - lipschitz_mps * dt_s))
-
-
-@numba.njit(cache=True, fastmath=False)
-def _heading_range_rad(
-    heading0_deg: float,
-    target_heading_deg: float,
-    turn_rate_deg_sec: float,
-    left_s: float,
-    right_s: float,
-) -> tuple[float, float]:
-    """Unwrapped range shared by every direction tested on this interval."""
-    _, signed_rate_deg_sec, duration_s = shortest_turn_parameters(heading0_deg, target_heading_deg, turn_rate_deg_sec)
-    left = (
-        _heading_at_time_from_turn_parameters(heading0_deg, target_heading_deg, signed_rate_deg_sec, duration_s, left_s)
-        * DEG_TO_RAD
-    )
-    right = (
-        _heading_at_time_from_turn_parameters(
-            heading0_deg, target_heading_deg, signed_rate_deg_sec, duration_s, right_s
-        )
-        * DEG_TO_RAD
-    )
-    return min(left, right), max(left, right)
 
 
 @numba.njit(cache=True, fastmath=False)
@@ -1145,40 +925,14 @@ def _interval_directional_lower_bound(
     Stop once required_m is reached. Passing infinity evaluates all directions.
     The caller applies the deviation envelope and numerical comparison margin.
     """
+    a = motion_from_mps(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec, a_min_speed_mps, a_max_speed_mps)
+    b = motion_from_mps(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec, b_min_speed_mps, b_max_speed_mps)
     points = np.empty((2, 4, 2))
     closest_points = np.empty((2, 2))
     for index, t_s in enumerate((left_s, right_s)):
-        _, points[index], closest_points[index] = _sample_relative_hull_at_time(
-            rel_pos0,
-            a_heading0_deg,
-            a_target_heading_deg,
-            a_turn_rate_deg_sec,
-            a_min_speed_mps,
-            a_max_speed_mps,
-            b_heading0_deg,
-            b_target_heading_deg,
-            b_turn_rate_deg_sec,
-            b_min_speed_mps,
-            b_max_speed_mps,
-            t_s,
-        )
+        _, points[index], closest_points[index] = _sample_relative_hull_at_time(rel_pos0, a, b, t_s)
     return _directional_lower_bound_from_samples(
-        points,
-        closest_points,
-        a_heading0_deg,
-        a_target_heading_deg,
-        a_turn_rate_deg_sec,
-        a_min_speed_mps,
-        a_max_speed_mps,
-        b_heading0_deg,
-        b_target_heading_deg,
-        b_turn_rate_deg_sec,
-        b_min_speed_mps,
-        b_max_speed_mps,
-        left_s,
-        right_s,
-        required_m,
-        include_hull,
+        points, closest_points, a, b, left_s, right_s, required_m, include_hull
     )
 
 
@@ -1186,24 +940,16 @@ def _interval_directional_lower_bound(
 def _directional_lower_bound_from_samples(
     points: np.ndarray,
     closest_points: np.ndarray,
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
+    a: Motion,
+    b: Motion,
     left_s: float,
     right_s: float,
     required_m: float,
     include_hull: bool,
 ) -> float:
     """Evaluate projected-motion bounds using cached endpoint geometry."""
-    angles_a = _heading_range_rad(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec, left_s, right_s)
-    angles_b = _heading_range_rad(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec, left_s, right_s)
+    angles_a = heading_range_rad(a.turn, left_s, right_s)
+    angles_b = heading_range_rad(b.turn, left_s, right_s)
     best = 0.0
     for index in range(3 if include_hull else 2):
         if index < 2:
@@ -1220,8 +966,8 @@ def _directional_lower_bound_from_samples(
         for corner in range(4):
             # Match _speed_rectangle_corner_points: (min,min), (max,min),
             # (max,max), (min,max). Hull construction must not reorder these samples.
-            sa = a_max_speed_mps if corner == 1 or corner == 2 else a_min_speed_mps
-            sb = b_max_speed_mps if corner >= 2 else b_min_speed_mps
+            sa = a.max_mps if corner == 1 or corner == 2 else a.min_mps
+            sb = b.max_mps if corner >= 2 else b.min_mps
             qa = points[0, corner, 0] * normal[0] + points[0, corner, 1] * normal[1]
             qb = points[1, corner, 0] * normal[0] + points[1, corner, 1] * normal[1]
             directional = min(
@@ -1242,13 +988,9 @@ def _directional_lower_bound_from_samples(
 
 @numba.njit(cache=True, fastmath=True)
 def _turn_speed_schedule_envelope_m(
-    heading0_deg: float,
-    target_heading_deg: float,
-    turn_rate_deg_sec: float,
+    motion: Motion,
     t_s: float,
-    schedule_uncertainty_kt: float,
-    min_speed_mps: float,
-    max_speed_mps: float,
+    delta_mps: float,
 ) -> float:
     """
     Return the one-aircraft deviation envelope for bounded in-turn speed variation.
@@ -1277,37 +1019,30 @@ def _turn_speed_schedule_envelope_m(
     `t_s` (it grows with the completed sweep and freezes at turn completion), so
     the per-aircraft selection keeps the total envelope monotone.
     """
-    if t_s <= 0.0 or schedule_uncertainty_kt <= 0.0:
+    if t_s <= 0.0 or delta_mps <= 0.0:
         return 0.0
 
-    signed_angle_deg, signed_rate_deg_sec, turn_duration_s = shortest_turn_parameters(
-        heading0_deg, target_heading_deg, turn_rate_deg_sec
-    )
-    turn_angle_deg = abs(signed_angle_deg)
+    turn_angle_deg = abs(motion.turn.angle_deg)
     if turn_angle_deg == 0.0:
         return 0.0
 
-    active_turn_time_s = min(t_s, turn_duration_s)
-    sweep_rad = abs(signed_rate_deg_sec) * DEG_TO_RAD * active_turn_time_s
+    active_turn_time_s = min(t_s, motion.turn.duration_s)
+    sweep_rad = abs(motion.turn.rate_rad_s) * active_turn_time_s
     if active_turn_time_s <= 0.0 or sweep_rad == 0.0:
         return 0.0
 
-    delta_mps = schedule_uncertainty_kt * KT_TO_MPS
     if turn_angle_deg <= 90.0:
         return delta_mps * active_turn_time_s * 2.0 * math.sin(0.5 * sweep_rad) ** 2 / sweep_rad
 
-    width_mps = max(max_speed_mps - min_speed_mps, 0.0)
+    width_mps = max(motion.max_mps - motion.min_mps, 0.0)
     amplitude_mps = min(2.0 * delta_mps, width_mps)
     return amplitude_mps * 8.0 * active_turn_time_s * math.sin(0.25 * sweep_rad) ** 2 / sweep_rad
 
 
 @numba.njit(cache=True, fastmath=True)
 def _turn_execution_envelope_m(
-    heading0_deg: float,
-    target_heading_deg: float,
-    turn_rate_deg_sec: float,
+    motion: Motion,
     t_s: float,
-    max_speed_mps: float,
     turn_delay_max_s: float,
     turn_rate_error_max: float,
 ) -> float:
@@ -1327,47 +1062,40 @@ def _turn_execution_envelope_m(
     if t_s <= 0.0 or (turn_delay_max_s <= 0.0 and turn_rate_error_max <= 0.0):
         return 0.0
 
-    signed_angle_deg, signed_rate_deg_sec, turn_duration_s = shortest_turn_parameters(
-        heading0_deg, target_heading_deg, turn_rate_deg_sec
-    )
-    turn_angle_deg = abs(signed_angle_deg)
+    turn_angle_deg = abs(motion.turn.angle_deg)
     if turn_angle_deg == 0.0:
         return 0.0
 
-    omega_rad_s = abs(signed_rate_deg_sec) * DEG_TO_RAD
+    omega_rad_s = abs(motion.turn.rate_rad_s)
     turn_angle_rad = turn_angle_deg * DEG_TO_RAD
 
     phi_delay = 0.0
     if turn_delay_max_s > 0.0:
         heading_gap_rad = min(omega_rad_s * turn_delay_max_s, turn_angle_rad)
-        phi_delay = heading_gap_rad * min(t_s, turn_duration_s + turn_delay_max_s)
+        phi_delay = heading_gap_rad * min(t_s, motion.turn.duration_s + turn_delay_max_s)
 
     phi_rate = 0.0
     if 0.0 < turn_rate_error_max < 1.0:
-        phi_rate = turn_rate_error_max * turn_angle_rad * min(t_s, turn_duration_s / (1.0 - turn_rate_error_max))
+        phi_rate = turn_rate_error_max * turn_angle_rad * min(t_s, motion.turn.duration_s / (1.0 - turn_rate_error_max))
 
-    return max_speed_mps * (phi_delay + phi_rate)
+    return motion.max_mps * (phi_delay + phi_rate)
+
+
+class DeviationBounds(NamedTuple):
+    """Additional errors applied to the pair's constant-speed hull."""
+
+    eta_const_m: float
+    eta_rate_mps: float
+    schedule_mps: float
+    delay_s: float
+    rate_error: float
+
+
+NO_DEVIATION = DeviationBounds(0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 @numba.njit(cache=True, fastmath=True)
-def _deviation_envelope_m(
-    t_s: float,
-    eta_const_m: float,
-    eta_rate_mps: float,
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
-    turn_speed_schedule_uncertainty_kt: float,
-    turn_delay_max_s: float,
-    turn_rate_error_max: float,
-) -> float:
+def _deviation_envelope_m(t_s: float, a: Motion, b: Motion, bounds: DeviationBounds) -> float:
     """
     Return the total deviation envelope eta(t) for the configured perturbation classes.
 
@@ -1378,67 +1106,36 @@ def _deviation_envelope_m(
     schedule and turn-execution envelopes. The total is nondecreasing in `t_s`, which
     the inflated interval certificate relies on.
     """
-    eta_m = eta_const_m + eta_rate_mps * max(t_s, 0.0)
-    eta_m += _turn_speed_schedule_envelope_m(
-        heading0_deg=a_heading0_deg,
-        target_heading_deg=a_target_heading_deg,
-        turn_rate_deg_sec=a_turn_rate_deg_sec,
-        t_s=t_s,
-        schedule_uncertainty_kt=turn_speed_schedule_uncertainty_kt,
-        min_speed_mps=a_min_speed_mps,
-        max_speed_mps=a_max_speed_mps,
-    )
-    eta_m += _turn_speed_schedule_envelope_m(
-        heading0_deg=b_heading0_deg,
-        target_heading_deg=b_target_heading_deg,
-        turn_rate_deg_sec=b_turn_rate_deg_sec,
-        t_s=t_s,
-        schedule_uncertainty_kt=turn_speed_schedule_uncertainty_kt,
-        min_speed_mps=b_min_speed_mps,
-        max_speed_mps=b_max_speed_mps,
-    )
-    eta_m += _turn_execution_envelope_m(
-        heading0_deg=a_heading0_deg,
-        target_heading_deg=a_target_heading_deg,
-        turn_rate_deg_sec=a_turn_rate_deg_sec,
-        t_s=t_s,
-        max_speed_mps=a_max_speed_mps,
-        turn_delay_max_s=turn_delay_max_s,
-        turn_rate_error_max=turn_rate_error_max,
-    )
-    eta_m += _turn_execution_envelope_m(
-        heading0_deg=b_heading0_deg,
-        target_heading_deg=b_target_heading_deg,
-        turn_rate_deg_sec=b_turn_rate_deg_sec,
-        t_s=t_s,
-        max_speed_mps=b_max_speed_mps,
-        turn_delay_max_s=turn_delay_max_s,
-        turn_rate_error_max=turn_rate_error_max,
-    )
+    eta_m = bounds.eta_const_m + bounds.eta_rate_mps * max(t_s, 0.0)
+    eta_m += _turn_speed_schedule_envelope_m(a, t_s, bounds.schedule_mps)
+    eta_m += _turn_speed_schedule_envelope_m(b, t_s, bounds.schedule_mps)
+    eta_m += _turn_execution_envelope_m(a, t_s, bounds.delay_s, bounds.rate_error)
+    eta_m += _turn_execution_envelope_m(b, t_s, bounds.delay_s, bounds.rate_error)
     return eta_m
 
 
 @numba.njit(cache=True, fastmath=False)
-def _validate_deviation_envelope(
+def _prepare_deviation_bounds(
     eta_const_m: float,
     eta_rate_mps: float,
     turn_speed_schedule_uncertainty_kt: float,
     turn_delay_max_s: float,
     turn_rate_error_max: float,
-) -> None:
-    """Reject undeclared or impossible deviation bounds before fast arithmetic."""
-    # A homogeneous tuple also accepts mixed integer, float32 and float64 callers.
-    for value in (
-        np.float64(eta_const_m),
-        np.float64(eta_rate_mps),
-        np.float64(turn_speed_schedule_uncertainty_kt),
-        np.float64(turn_delay_max_s),
-        np.float64(turn_rate_error_max),
-    ):
+) -> DeviationBounds:
+    """Check bounds before fast arithmetic and convert the schedule allowance to m/s."""
+    # Cast before mixing integer, float32 and float64 inputs. Validate the
+    # schedule in the units supplied by the caller.
+    offset = np.float64(eta_const_m)
+    rate = np.float64(eta_rate_mps)
+    schedule = np.float64(turn_speed_schedule_uncertainty_kt)
+    delay = np.float64(turn_delay_max_s)
+    error = np.float64(turn_rate_error_max)
+    for value in (offset, rate, schedule, delay, error):
         if not math.isfinite(value) or value < 0.0:
             raise ValueError("Deviation envelope bounds must be finite and nonnegative")
-    if turn_rate_error_max >= 1.0:
+    if error >= 1.0:
         raise ValueError("The turn-rate envelope fraction must be less than one")
+    return DeviationBounds(offset, rate, schedule * KT_TO_MPS, delay, error)
 
 
 @numba.njit(cache=True, fastmath=True)
@@ -1476,43 +1173,70 @@ def _catch_up_projection_interval_with_turns_local(
     if diagnostic_out is not None and diagnostic_out.size < 3:
         raise ValueError("diagnostic_out must contain at least three elements")
     _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_UNAVAILABLE, math.nan, math.nan)
-    _validate_deviation_envelope(
+    bounds = _prepare_deviation_bounds(
         eta_const_m, eta_rate_mps, turn_speed_schedule_uncertainty_kt, turn_delay_max_s, turn_rate_error_max
     )
-    a_turn_angle_deg, _, _ = shortest_turn_parameters(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec)
-    b_turn_angle_deg, _, _ = shortest_turn_parameters(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec)
-    a_is_turning = a_turn_angle_deg != 0.0
-    b_is_turning = b_turn_angle_deg != 0.0
-
+    turn_a = prepare_turn(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec)
+    turn_b = prepare_turn(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec)
     if not _lateral_parameters_within_numerical_range(
         a_speed_kt, b_speed_kt, speed_diff_kt, projection_time_s, separation_threshold_m
     ) or not _scalar_within_numerical_range(min_cert_interval_s):
         return False, math.nan, math.nan
 
-    # Convert the speed envelope once; the remaining geometry uses metres and seconds.
-    a_min_speed_mps, a_max_speed_mps = speed_bounds_mps(a_speed_kt, speed_diff_kt)
-    b_min_speed_mps, b_max_speed_mps = speed_bounds_mps(b_speed_kt, speed_diff_kt)
-    global_lipschitz_mps = a_max_speed_mps + b_max_speed_mps
+    return _solve_turns(
+        rel_pos0,
+        motion_from_knots(turn_a, a_speed_kt, speed_diff_kt),
+        motion_from_knots(turn_b, b_speed_kt, speed_diff_kt),
+        separation_threshold_m,
+        np.float64(projection_time_s),
+        use_interval_local_lipschitz,
+        bounds,
+        min_cert_interval_s,
+        directional_mode,
+        diagnostic_out,
+    )
+
+
+@numba.njit(cache=True, fastmath=True)
+def _solve_turns(
+    rel_pos0: NDArray[np.float64],
+    a: Motion,
+    b: Motion,
+    separation_threshold_m: float,
+    projection_time_s: float,
+    use_interval_local_lipschitz: bool,
+    bounds: DeviationBounds,
+    min_cert_interval_s: float,
+    directional_mode: int,
+    diagnostic_out: NDArray[np.float64] | None,
+) -> tuple[bool, float, float]:
+    """Check the prepared pair over the whole horizon, using metres and seconds.
+
+    Callers validate their input model and initialise the optional diagnostic
+    buffer to unavailable. The sum of the maximum speeds bounds the closing
+    rate globally. The interval calculation tightens this using both turns.
+    """
+    global_lipschitz_mps = a.max_mps + b.max_mps
     if not _scalar_within_numerical_range(projection_time_s) or not _scalar_within_numerical_range(
         global_lipschitz_mps
     ):
         return False, math.nan, math.nan
     if not _geometry_within_numerical_domain(
-        rel_pos0, global_lipschitz_mps * projection_time_s, separation_threshold_m + eta_const_m
+        rel_pos0, global_lipschitz_mps * projection_time_s, separation_threshold_m + bounds.eta_const_m
     ):
         return False, math.nan, math.nan
 
     # Constant and linear envelope terms apply to straight motion too, so the exact
     # straight delegation is only taken when no envelope is configured. The turn-only
     # envelope terms vanish without an instructed turn.
-    if not a_is_turning and not b_is_turning and eta_const_m <= 0.0 and eta_rate_mps <= 0.0:
+    if a.turn.angle_deg == 0.0 and b.turn.angle_deg == 0.0 and bounds.eta_const_m <= 0.0 and bounds.eta_rate_mps <= 0.0:
         hull = _straight_displacement_hull(
-            a_target_heading_deg,
-            a_min_speed_mps,
-            a_max_speed_mps,
-            b_target_heading_deg,
-            b_min_speed_mps,
-            b_max_speed_mps,
+            a.turn.target_deg,
+            a.min_mps,
+            a.max_mps,
+            b.turn.target_deg,
+            b.min_mps,
+            b.max_mps,
             projection_time_s,
         )
         result = _straight_hull_projection_interval(rel_pos0, hull, separation_threshold_m, projection_time_s)
@@ -1520,26 +1244,12 @@ def _catch_up_projection_interval_with_turns_local(
             _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_STRAIGHT_MINIMUM, result[2], result[2])
         return result
 
-    # A conservative global Lipschitz constant for distance is the maximum possible
-    # closing rate, bounded by the sum of the two maximum speeds. The default path
-    # tightens this per interval using the known heading profiles, but the simple global
-    # bound is retained as an opt-out option for debugging and comparison.
-
-    # Deviation envelopes inflate the required threshold per evaluated time. The
-    # geometry and certification logic are unchanged, and the zero-envelope fast path
-    # skips the envelope evaluation entirely.
-    has_envelope = (
-        eta_const_m > 0.0
-        or eta_rate_mps > 0.0
-        or turn_speed_schedule_uncertainty_kt > 0.0
-        or turn_delay_max_s > 0.0
-        or turn_rate_error_max > 0.0
-    )
+    has_envelope = bounds != NO_DEVIATION
 
     if projection_time_s <= 0.0:
         min_dist_now = float(np.linalg.norm(rel_pos0))
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, 0.0, 0.0)
-        return min_dist_now >= separation_threshold_m + eta_const_m + TURN_CERT_FP_GUARD_M, min_dist_now, 0.0
+        return min_dist_now >= separation_threshold_m + bounds.eta_const_m + TURN_CERT_FP_GUARD_M, min_dist_now, 0.0
 
     if min_cert_interval_s <= 0.0:
         min_cert_interval_s = TURN_TIME_CERT_MIN_INTERVAL_S
@@ -1547,45 +1257,20 @@ def _catch_up_projection_interval_with_turns_local(
     # Always check the horizon endpoints explicitly before doing any interval logic.
     # At t = 0 only the constant envelope term is active.
     start_dist_m = float(np.linalg.norm(rel_pos0))
-    if start_dist_m < separation_threshold_m + eta_const_m:
+    if start_dist_m < separation_threshold_m + bounds.eta_const_m:
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, 0.0, 0.0)
         return False, start_dist_m, 0.0
 
-    motion = (
-        a_heading0_deg,
-        a_target_heading_deg,
-        a_turn_rate_deg_sec,
-        a_min_speed_mps,
-        a_max_speed_mps,
-        b_heading0_deg,
-        b_target_heading_deg,
-        b_turn_rate_deg_sec,
-        b_min_speed_mps,
-        b_max_speed_mps,
-    )
-    end_dist_m, end_points, end_closest = _sample_relative_hull_at_time(rel_pos0, *motion, projection_time_s)
+    end_dist_m, end_points, end_closest = _sample_relative_hull_at_time(rel_pos0, a, b, projection_time_s)
 
-    # These track the smallest sampled distance we have seen. They are useful both for
-    # diagnostics and for early conflict detection when a sampled midpoint is already bad.
+    # The closest sample need not be the one that fails an increasing threshold.
     best_sample_dist_m = start_dist_m
     best_sample_time_s = 0.0
     if end_dist_m < best_sample_dist_m:
         best_sample_dist_m = end_dist_m
         best_sample_time_s = projection_time_s
 
-    eta_horizon_m = (
-        _deviation_envelope_m(
-            projection_time_s,
-            eta_const_m,
-            eta_rate_mps,
-            *motion,
-            turn_speed_schedule_uncertainty_kt,
-            turn_delay_max_s,
-            turn_rate_error_max,
-        )
-        if has_envelope
-        else 0.0
-    )
+    eta_horizon_m = _deviation_envelope_m(projection_time_s, a, b, bounds) if has_envelope else 0.0
     if not _geometry_within_numerical_domain(
         rel_pos0, global_lipschitz_mps * projection_time_s, separation_threshold_m + eta_horizon_m
     ):
@@ -1597,7 +1282,7 @@ def _catch_up_projection_interval_with_turns_local(
         return False, best_sample_dist_m, best_sample_time_s
 
     initial_lipschitz_mps = (
-        _interval_local_lipschitz_mps(*motion, 0.0, projection_time_s, global_lipschitz_mps)
+        _interval_local_lipschitz_mps(a, b, 0.0, projection_time_s, global_lipschitz_mps)
         if use_interval_local_lipschitz
         else global_lipschitz_mps
     )
@@ -1647,7 +1332,7 @@ def _catch_up_projection_interval_with_turns_local(
             interval_lower_bound_m = initial_lower_bound_m
         else:
             interval_lipschitz_mps = (
-                _interval_local_lipschitz_mps(*motion, left_t_s, right_t_s, global_lipschitz_mps)
+                _interval_local_lipschitz_mps(a, b, left_t_s, right_t_s, global_lipschitz_mps)
                 if use_interval_local_lipschitz
                 else global_lipschitz_mps
             )
@@ -1667,7 +1352,8 @@ def _catch_up_projection_interval_with_turns_local(
             directional_lower_bound_m = _directional_lower_bound_from_samples(
                 interval_points,
                 interval_closest,
-                *motion,
+                a,
+                b,
                 left_t_s,
                 right_t_s,
                 separation_threshold_m + interval_eta_m + TURN_CERT_FP_GUARD_M,
@@ -1689,8 +1375,7 @@ def _catch_up_projection_interval_with_turns_local(
             )
             return False, most_critical_lower_bound_m, most_critical_time_s
 
-        # Sample the midpoint to tighten both halves of the interval. If the midpoint
-        # itself is already within the threshold, we have a direct witness of conflict.
+        # Both children inherit the same midpoint sample.
         mid_t_s = 0.5 * (left_t_s + right_t_s)
         if not left_t_s < mid_t_s < right_t_s:
             # Timestamp spacing can exceed the stopping width. Repeating this split
@@ -1699,24 +1384,12 @@ def _catch_up_projection_interval_with_turns_local(
                 diagnostic_out, DIAGNOSTIC_INTERVAL_BOUND, most_critical_left_s, most_critical_right_s
             )
             return False, most_critical_lower_bound_m, math.nan
-        mid_dist_m, mid_points, mid_closest = _sample_relative_hull_at_time(rel_pos0, *motion, mid_t_s)
+        mid_dist_m, mid_points, mid_closest = _sample_relative_hull_at_time(rel_pos0, a, b, mid_t_s)
         if mid_dist_m < best_sample_dist_m:
             best_sample_dist_m = mid_dist_m
             best_sample_time_s = mid_t_s
 
-        mid_eta_m = (
-            _deviation_envelope_m(
-                mid_t_s,
-                eta_const_m,
-                eta_rate_mps,
-                *motion,
-                turn_speed_schedule_uncertainty_kt,
-                turn_delay_max_s,
-                turn_rate_error_max,
-            )
-            if has_envelope
-            else 0.0
-        )
+        mid_eta_m = _deviation_envelope_m(mid_t_s, a, b, bounds) if has_envelope else 0.0
         if mid_dist_m < separation_threshold_m + mid_eta_m:
             _record_solver_diagnostic(
                 diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s

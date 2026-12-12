@@ -147,11 +147,9 @@ def instrument_solver(source: str) -> tuple[ast.Module, ast.FunctionDef]:
 
 
 def traced_solver() -> tuple[StudySolver, str]:
-    tree, function = instrument_solver(
-        inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
-    )
-    solver = compile_solver(tree, function, vars(ra), "<turn-numerical-study>")
-    return solver, ast.unparse(tree)
+    tree, function = instrument_solver(inspect.getsource(python_function(ra._solve_turns)))
+    adapter = python_function(ra._catch_up_projection_interval_with_turns_local)
+    return compile_solver(tree, function, adapter, "<turn-numerical-study>")
 
 
 def cases(n: int, seed: int) -> Iterator[tuple[str, TurnCase]]:

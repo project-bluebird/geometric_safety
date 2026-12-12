@@ -18,6 +18,7 @@ from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
 )
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
     PROFILE_REFINEMENT_MARGIN_M,
@@ -268,20 +269,14 @@ def _geometry(
         ]
         paths.append(Paths(*[[(float(x), float(y)) for x, y in sample] for sample in samples]))
 
+    a_motion = Motion(prepare_turn(a.heading0_deg, a.target_heading_deg, a.turn_rate_deg_s), *a_bounds)
+    b_motion = Motion(prepare_turn(b.heading0_deg, b.target_heading_deg, b.turn_rate_deg_s), *b_bounds)
     frames: list[GeometryFrame] = []
     for idx, time_s in enumerate(times):
         hull = _relative_position_hull_at_time(
-            rel_pos0=relative,
-            a_heading0_deg=a.heading0_deg,
-            a_target_heading_deg=a.target_heading_deg,
-            a_turn_rate_deg_sec=a.turn_rate_deg_s,
-            a_min_speed_mps=a_bounds[0],
-            a_max_speed_mps=a_bounds[1],
-            b_heading0_deg=b.heading0_deg,
-            b_target_heading_deg=b.target_heading_deg,
-            b_turn_rate_deg_sec=b.turn_rate_deg_s,
-            b_min_speed_mps=b_bounds[0],
-            b_max_speed_mps=b_bounds[1],
+            relative,
+            a_motion,
+            b_motion,
             t_s=float(time_s),
         )
         closest, _ = closest_point_on_convex_polygon(np.zeros(2), hull)

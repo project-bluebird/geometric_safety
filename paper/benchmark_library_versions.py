@@ -352,8 +352,9 @@ def direct_call(p: FloatArray) -> bool:
 
 
 def api_methods(case: Case) -> tuple[dict[str, Callable[[], bool]], float]:
-    # Only the current-version worker imports the newly introduced interface.
+    # The historical scalar worker has no heading interface.
     from geometric_safety import heading
+    from geometric_safety.util import heading_diff
 
     def make_motion(first: bool) -> HeadingMotion:
         speed = case.av if first else case.bv
@@ -392,13 +393,37 @@ def api_methods(case: Case) -> tuple[dict[str, Callable[[], bool]], float]:
             == "certified_safe"
         )
 
-    inflation = heading._inflation_m(a, b, case.horizon, 0.0, 0.0)
-    if case.ah == case.at and case.bh == case.bt:
-        relative = np.array(position)
+    relative = np.asarray(position, dtype=np.float64)
+    if (
+        case.horizon == 0.0
+        or a.speed_max_mps == b.speed_max_mps == 0.0
+        or (heading_diff(case.ah, case.at) == 0.0 and heading_diff(case.bh, case.bt) == 0.0)
+    ):
+        inflation = 0.0
 
         def core_only() -> bool:
-            return bool(heading._straight_query(relative, a, b, case.threshold + inflation, case.horizon)[0])
+            return bool(heading._straight_query(relative, a, b, case.threshold, case.horizon)[0])
+
+    elif hasattr(heading, "_base_turn_query"):
+        prepared_a, prepared_b = heading._prepare_motion(a), heading._prepare_motion(b)
+        # Benchmark cases have no heading, position or velocity errors. Form the
+        # two speed allowances separately from the decision being checked.
+        inflation = heading._mean_speed_envelope_m(prepared_a, case.horizon) + heading._mean_speed_envelope_m(
+            prepared_b, case.horizon
+        )
+        threshold = case.threshold + inflation
+        diagnostic = np.empty(3, dtype=np.float64)
+
+        def core_only() -> bool:
+            result = heading._base_turn_query(relative, prepared_a, prepared_b, threshold, case.horizon, diagnostic)
+            return result is not None and bool(result[0])
+
     else:
+        # Earlier heading implementations passed the enlarged intervals to
+        # the knot-based solver. Keep that measurement for archived packages.
+        inflation = heading.certify_heading_separation(
+            position, a, b, separation_threshold_m=case.threshold, horizon_s=case.horizon
+        ).inflation_m
         bounds = heading._enclosing_common_speed_bounds_kt(a, b)
         if bounds is None:
             raise AssertionError("Benchmark intervals cannot be enclosed")
@@ -884,9 +909,9 @@ def run(args: BenchmarkOptions) -> None:
                 "semantics": (
                     "Old and repaired cores assume horizon-constant speeds through turns. "
                     "The interface covers arbitrary bounded speed profiles. Zero-width cases remove that distinction. "
-                    "interface_core_only measures the initial enclosure check with its enlarged intervals and "
-                    "inflated threshold. The interface may additionally certify speed profiles, so this comparison "
-                    "does not isolate wrapper overhead when refinement runs."
+                    "interface_core_only measures the initial enclosure check with the threshold already inflated. "
+                    "The prepared turn solver includes speed-interval enlargement. Earlier versions use the knot "
+                    "solver with precomputed intervals. The full interface may also run speed-profile refinement."
                 ),
                 "limitations": (
                     "Synthetic inputs, one shared host and one pinned CPU. No real-time bound or operational traffic "

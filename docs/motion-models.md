@@ -106,13 +106,12 @@ flight, a zero-width speed interval or a zero-length horizon. The
 implementation uses an equivalent expression that avoids cancellation for
 small angles.
 
-The interface adds both aircraft's envelopes to the separation threshold,
-using their maximum over the requested horizon. For turning queries, it
-also enlarges the narrower speed interval where necessary to use the core's
-shared uncertainty width. Both steps preserve enclosure but can reject an
-encounter that a tighter calculation would certify. Straight queries retain
-the two independent speed intervals and use the exact-real straight-heading
-geometry.
+For a turn, the heading interface adds the maximum of each aircraft's
+envelope over the horizon to the separation threshold. The initial check
+uses a common speed allowance in knots, rounded outwards to cover both
+declared intervals. This can widen the narrower interval. Both steps
+preserve enclosure but can prevent certification. Straight queries use
+the two declared intervals directly.
 
 If this enclosure does not establish separation for a turning query, the interface checks projections of the speed-profile set directly. For each candidate direction, the speed at every instant is chosen to minimise relative displacement along that direction. The resulting integral covers every admissible speed profile, including variation after the turn. Bounds on its derivative establish a lower bound throughout a time interval; subdivision allows different separating directions over different intervals. Acceptance requires coverage of the whole lateral horizon. An exhausted search remains unresolved.
 
@@ -176,6 +175,9 @@ guard. It does not provide validated interval arithmetic or a proved bound
 on accumulated rounding error. A `certified_safe` status inherits this
 numerical limitation as well as the caller's motion assumptions. The margin
 applies to straight and turning checks, including zero-length horizons.
+When a computed lower bound is within a rounding step of the guarded
+threshold, the decision can depend on whether the compiler combines a
+multiplication and subtraction into one operation.
 
 The directional speed-profile refinement requires a further 25 m of clearance, matching the exclusion band used in its independent high-precision validation. This is an additional acceptance requirement; it is not included in the reported distance bound and does not constitute a proved rounding-error bound. The same input-domain restrictions apply to both calculations.
 
@@ -200,6 +202,12 @@ conflict. The [numerical validation guide](../paper/validation.md) describes
 the independent checks and their scope.
 
 ## Existing lateral core
+
+Both turning interfaces use the same [fixed-rate motion model](../geometric_safety/_motion.py).
+The signed sweep and turn duration determine the path at every speed.
+The [interval solver](../geometric_safety/relevant_aircraft.py) works in metres
+and seconds. The heading interface also uses the same turns in its
+[direct speed-profile calculation](../geometric_safety/_speed_profiles.py).
 
 `catch_up_projection_interval` uses one convex projection for straight
 headings. Its exact-real geometry also covers measurable speed variation

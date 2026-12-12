@@ -8,6 +8,8 @@ import pytest
 from scipy.integrate import quad
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._motion import Motion, heading_at_time_deg, prepare_turn
+from geometric_safety.util import KT_TO_MPS
 
 
 def encounter(
@@ -62,10 +64,18 @@ def test_basis_matches_independent_quadrature(heading: float, angle: float, rate
 
 
 def test_small_turn_heading_and_envelopes_remain_active() -> None:
-    assert ra._unwrapped_heading_deg_at_time(-0.5, 0.0, 1.5, 0.1) == pytest.approx(-0.35)
-    assert ra._turn_execution_envelope_m(-0.5, 0.0, 1.5, 1.0, 160.0, 1.0, 0.1) > 0
-    assert ra._turn_speed_schedule_envelope_m(-0.5, 0.0, 1.5, 1.0, 10.0, 140.0, 160.0) > 0
-    assert ra._turn_speed_schedule_envelope_m(89.0, 91.0, 1e-8, 600.0, 10.0, 140.0, 160.0) > 0
+    assert heading_at_time_deg(prepare_turn(-0.5, 0.0, 1.5), 0.1) == pytest.approx(-0.35)
+    assert ra._turn_execution_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 1.0, 0.1) > 0
+    assert (
+        ra._turn_speed_schedule_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 10.0 * KT_TO_MPS)
+        > 0
+    )
+    assert (
+        ra._turn_speed_schedule_envelope_m(
+            Motion(prepare_turn(89.0, 91.0, 1e-8), 140.0, 160.0), 600.0, 10.0 * KT_TO_MPS
+        )
+        > 0
+    )
 
 
 def test_zero_rate_with_changed_target_is_rejected() -> None:

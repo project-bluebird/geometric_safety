@@ -45,6 +45,7 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
 
     production_globals = python_function(ra._catch_up_projection_interval_with_turns_local).__globals__
     sample = production_globals["_sample_relative_hull_at_time"]
+    solver = production_globals["_solve_turns"]
     core = production_globals["_catch_up_projection_interval_with_turns_local"]
     before = run_turn_aware(kwargs)
     count, result = count_fixed_time_evals(kwargs)
@@ -52,6 +53,7 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
     after = run_turn_aware(kwargs)
 
     assert production_globals["_sample_relative_hull_at_time"] is sample
+    assert production_globals["_solve_turns"] is solver
     assert production_globals["_catch_up_projection_interval_with_turns_local"] is core
     assert count == repeated_count == expected_count
     assert result[0] == repeated_result[0] == before[0] == after[0]

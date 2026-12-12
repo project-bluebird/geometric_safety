@@ -7,15 +7,17 @@ from dataclasses import asdict, dataclass
 import math
 import statistics
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 import numba
 import numpy as np
+from numpy.typing import NDArray
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._motion import displacement_basis, motion_from_knots, prepare_turn
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M
-from paper.instrumentation import counted_python_function
-from scripts.demo_utils import local_xy_to_latlon
+from paper.instrumentation import counted_turn_solver
+from scripts.demo_utils import envelope_distance_curve, local_xy_to_latlon
 
 DEFAULT_REF_LAT = 51.0
 DEFAULT_REF_LON = -1.0
@@ -608,9 +610,7 @@ def count_fixed_time_evals(
     directional_mode: int = 2,
 ) -> tuple[int, MethodOutcome]:
     """Count samples in the local core's Python control flow, retaining compiled geometry helpers."""
-    py_func, counter = counted_python_function(
-        ra._catch_up_projection_interval_with_turns_local, "_sample_relative_hull_at_time"
-    )
+    py_func, counter = counted_turn_solver(ra._catch_up_projection_interval_with_turns_local)
     result = py_func(
         rel_pos0=encounter.rel_pos0(),
         a_heading0_deg=encounter.a_heading0_deg,
@@ -642,9 +642,24 @@ def warm_up_numba(config: EvaluationConfig) -> None:
     evaluate_coarse_turn_proxy(encounter, sample_dt_s=config.coarse_proxy_dt_s)
 
 
-def benchmark_fixed_time_kernel(rounds: int = 7, reps: int = 30_000) -> dict[str, float]:
-    """Benchmark the fixed-time hull kernel in microseconds."""
-    kwargs = {
+class FixedTimeInputs(TypedDict):
+    rel_pos0: NDArray[np.float64]
+    a_heading0_deg: float
+    a_target_heading_deg: float
+    a_turn_rate_deg_sec: float
+    a_min_speed_mps: float
+    a_max_speed_mps: float
+    b_heading0_deg: float
+    b_target_heading_deg: float
+    b_turn_rate_deg_sec: float
+    b_min_speed_mps: float
+    b_max_speed_mps: float
+    t_s: float
+
+
+def fixed_time_benchmark_inputs() -> FixedTimeInputs:
+    """Use the same scalar inputs in the paper and standalone benchmarks."""
+    return {
         "rel_pos0": np.array([5000.0, -7000.0], dtype=np.float64),
         "a_heading0_deg": 10.0,
         "a_target_heading_deg": 60.0,
@@ -658,6 +673,12 @@ def benchmark_fixed_time_kernel(rounds: int = 7, reps: int = 30_000) -> dict[str
         "b_max_speed_mps": 160.0,
         "t_s": 45.0,
     }
+
+
+def benchmark_fixed_time_kernel(rounds: int = 7, reps: int = 30_000) -> dict[str, float]:
+    """Benchmark a warm Python call to the fixed-time hull kernel."""
+    kwargs = fixed_time_benchmark_inputs()
+    ra._min_distance_to_relative_hull_at_time(**kwargs)
     samples_us = []
     for _ in range(rounds):
         start = time.perf_counter()
@@ -1103,27 +1124,13 @@ def _bounded_distances_at_times(
     times_s: np.ndarray,
 ) -> np.ndarray:
     """Evaluate the exact bounded-speed hull distance on a fixed time grid."""
-    a_min_speed_mps = max(a_speed_kt - speed_diff_kt, 0.0) * KT_TO_MPS
-    a_max_speed_mps = (a_speed_kt + speed_diff_kt) * KT_TO_MPS
-    b_min_speed_mps = max(b_speed_kt - speed_diff_kt, 0.0) * KT_TO_MPS
-    b_max_speed_mps = (b_speed_kt + speed_diff_kt) * KT_TO_MPS
-    output = np.empty(times_s.shape[0], dtype=np.float64)
-    for i in range(times_s.shape[0]):
-        output[i] = ra._min_distance_to_relative_hull_at_time(
-            rel_pos0=rel_pos0,
-            a_heading0_deg=a_heading0_deg,
-            a_target_heading_deg=a_target_heading_deg,
-            a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-            a_min_speed_mps=a_min_speed_mps,
-            a_max_speed_mps=a_max_speed_mps,
-            b_heading0_deg=b_heading0_deg,
-            b_target_heading_deg=b_target_heading_deg,
-            b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-            b_min_speed_mps=b_min_speed_mps,
-            b_max_speed_mps=b_max_speed_mps,
-            t_s=times_s[i],
-        )
-    return output
+    a = motion_from_knots(
+        prepare_turn(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec), a_speed_kt, speed_diff_kt
+    )
+    b = motion_from_knots(
+        prepare_turn(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec), b_speed_kt, speed_diff_kt
+    )
+    return envelope_distance_curve(rel_pos0, a, b, times_s)
 
 
 @numba.njit(cache=True, fastmath=True)
@@ -1140,22 +1147,14 @@ def _nominal_distances_at_times(
     times_s: np.ndarray,
 ) -> np.ndarray:
     """Evaluate the nominal-speed point-trajectory distance on a fixed time grid."""
+    a_turn = prepare_turn(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec)
+    b_turn = prepare_turn(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec)
     a_speed_mps = a_speed_kt * KT_TO_MPS
     b_speed_mps = b_speed_kt * KT_TO_MPS
     output = np.empty(times_s.shape[0], dtype=np.float64)
     for i in range(times_s.shape[0]):
-        a_disp = a_speed_mps * ra._turn_displacement_basis(
-            a_heading0_deg,
-            a_target_heading_deg,
-            a_turn_rate_deg_sec,
-            times_s[i],
-        )
-        b_disp = b_speed_mps * ra._turn_displacement_basis(
-            b_heading0_deg,
-            b_target_heading_deg,
-            b_turn_rate_deg_sec,
-            times_s[i],
-        )
+        a_disp = a_speed_mps * displacement_basis(a_turn, times_s[i])
+        b_disp = b_speed_mps * displacement_basis(b_turn, times_s[i])
         rel = rel_pos0 + a_disp - b_disp
         output[i] = math.hypot(rel[0], rel[1])
     return output

@@ -17,6 +17,7 @@ from geometric_safety import (
     catch_up_projection_interval_with_vertical,
     relevant_aircraft as ra,
 )
+from geometric_safety._motion import heading_at_time_deg, prepare_turn
 from geometric_safety.util import EARTH_RADIUS_IN_METERS, KT_TO_MPS, convex_hull, latlon_to_local_xy
 from geometric_safety.vertical import (
     level_at_time_fl,
@@ -113,6 +114,14 @@ def test_negative_width_cannot_certify_a_reachable_conflict() -> None:
     assert not result[0]
     assert math.isnan(result[1])
     assert math.isnan(result[2])
+
+
+def test_turning_speed_interval_above_numerical_range_is_rejected() -> None:
+    with np.errstate(over="raise"):
+        safe, distance, time = _legacy("turning", a_speed_kt=1e308, speed_diff_kt=1e308)
+    assert not safe
+    assert math.isnan(distance)
+    assert math.isnan(time)
 
 
 def test_integer_envelope_matches_float_on_exported_turn_api() -> None:
@@ -506,6 +515,6 @@ def test_large_heading_turn_profile_keeps_its_continuous_lift(heading: float) ->
     start = math.fmod(heading, 360.0)
     target = start + 90.0
     for time in (0.0, 10.0, 20.0, 30.0, 100.0):
-        actual = ra._heading_at_time_from_turn_parameters(heading, target, 3.0, 30.0, time)
+        actual = heading_at_time_deg(prepare_turn(heading, target, 3.0), time)
         assert actual == pytest.approx(start + 3.0 * min(time, 30.0), abs=1e-12)
-    assert ra._heading_at_time_from_turn_parameters(heading, heading, 0.0, 0.0, 100.0) == start
+    assert heading_at_time_deg(prepare_turn(heading, heading, 0.0), 100.0) == start

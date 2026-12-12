@@ -5,13 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+import numba
 import numpy as np
 from numpy.typing import NDArray
 
-from geometric_safety.relevant_aircraft import (
-    _min_distance_to_relative_hull_at_time,
-    _turn_displacement_basis,
-)
+from geometric_safety._motion import Motion, displacement_basis, prepare_turn
+from geometric_safety.relevant_aircraft import _sample_relative_hull_at_time
 from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, RAD_TO_DEG, shortest_turn_parameters
 
 DEMO_REF_LAT = 51.0
@@ -156,6 +155,7 @@ def heading_summary(
     return f"{heading0_deg:.0f}->{target_heading_deg:.0f} deg @ {abs(turn_rate_deg_sec):.1f} deg/s, {speed_kt:.0f} kt"
 
 
+@numba.njit(cache=True, fastmath=False)
 def sample_trajectory_xy(
     start_xy: NDArray[np.float64],
     heading0_deg: float,
@@ -165,9 +165,10 @@ def sample_trajectory_xy(
     times_s: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Sample one exact turn-then-straight trajectory in local XY."""
+    turn = prepare_turn(heading0_deg, target_heading_deg, turn_rate_deg_sec)
     xy = np.empty((times_s.shape[0], 2), dtype=np.float64)
     for idx in range(times_s.shape[0]):
-        basis = _turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, float(times_s[idx]))
+        basis = displacement_basis(turn, times_s[idx])
         xy[idx, 0] = start_xy[0] + speed_mps * basis[0]
         xy[idx, 1] = start_xy[1] + speed_mps * basis[1]
     return xy
@@ -184,44 +185,24 @@ def speed_segment_at_time(
     t_s: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Return the min/nominal/max positions for one aircraft at time `t_s`."""
-    basis = _turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, t_s)
+    basis = displacement_basis(prepare_turn(heading0_deg, target_heading_deg, turn_rate_deg_sec), t_s)
     pos_min = start_xy + min_speed_mps * basis
     pos_nom = start_xy + nominal_speed_mps * basis
     pos_max = start_xy + max_speed_mps * basis
     return pos_min, pos_nom, pos_max
 
 
+@numba.njit(cache=True, fastmath=False)
 def envelope_distance_curve(
     rel_pos0: NDArray[np.float64],
-    a_heading0_deg: float,
-    a_target_heading_deg: float,
-    a_turn_rate_deg_sec: float,
-    a_min_speed_mps: float,
-    a_max_speed_mps: float,
-    b_heading0_deg: float,
-    b_target_heading_deg: float,
-    b_turn_rate_deg_sec: float,
-    b_min_speed_mps: float,
-    b_max_speed_mps: float,
+    a: Motion,
+    b: Motion,
     times_s: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Sample the exact fixed-time envelope distance `d(t)` over a time grid."""
     distances_m = np.empty(times_s.shape[0], dtype=np.float64)
     for idx in range(times_s.shape[0]):
-        distances_m[idx] = _min_distance_to_relative_hull_at_time(
-            rel_pos0=rel_pos0,
-            a_heading0_deg=a_heading0_deg,
-            a_target_heading_deg=a_target_heading_deg,
-            a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-            a_min_speed_mps=a_min_speed_mps,
-            a_max_speed_mps=a_max_speed_mps,
-            b_heading0_deg=b_heading0_deg,
-            b_target_heading_deg=b_target_heading_deg,
-            b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-            b_min_speed_mps=b_min_speed_mps,
-            b_max_speed_mps=b_max_speed_mps,
-            t_s=float(times_s[idx]),
-        )
+        distances_m[idx] = _sample_relative_hull_at_time(rel_pos0, a, b, times_s[idx])[0]
     return distances_m
 
 

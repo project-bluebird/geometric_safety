@@ -14,6 +14,7 @@ from geometric_safety.heading import (
     HeadingMotion,
     _enclosing_common_speed_bounds_kt,
     _mean_speed_envelope_m,
+    _prepare_motion,
     certify_heading_separation,
 )
 from geometric_safety.relevant_aircraft import _catch_up_projection_interval_with_turns_local
@@ -83,8 +84,10 @@ def test_full_horizon_profiles_are_inside_mean_speed_envelope(switch_s: float, r
         executed = _displacement(motion, profile, time_s, (switch_s,))
         surrogate = _displacement(motion, lambda _time, value=mean: value, time_s)
         error = float(np.linalg.norm(executed - surrogate))
-        assert error <= _mean_speed_envelope_m(motion, time_s) + 1e-7
-    assert _mean_speed_envelope_m(motion, 600.0) == _mean_speed_envelope_m(motion, 60.0)
+        assert error <= _mean_speed_envelope_m(_prepare_motion(motion), time_s) + 1e-7
+    assert _mean_speed_envelope_m(_prepare_motion(motion), 600.0) == _mean_speed_envelope_m(
+        _prepare_motion(motion), 60.0
+    )
 
 
 @pytest.mark.parametrize(
@@ -97,7 +100,9 @@ def test_envelope_matches_high_precision_without_small_angle_cancellation(rate: 
         omega = mp.mpf(rate) * mp.pi / 180
         theta = min(omega * mp.mpf(horizon), mp.pi / 2)
         expected = 4 * mp.mpf(60) / omega * (1 - mp.cos(theta / 2))
-    assert _mean_speed_envelope_m(motion, horizon) == pytest.approx(float(expected), rel=2e-14, abs=0.0)
+    assert _mean_speed_envelope_m(_prepare_motion(motion), horizon) == pytest.approx(
+        float(expected), rel=2e-14, abs=0.0
+    )
 
 
 def test_continued_high_speed_has_a_collision_witness_and_is_not_accepted() -> None:
@@ -132,7 +137,7 @@ def test_continued_high_speed_has_a_collision_witness_and_is_not_accepted() -> N
     assert base_distance > 1.0
     result = certify_heading_separation(relative_position, motion, b, separation_threshold_m=1.0, horizon_s=120.0)
     assert result.status == "unresolved"
-    assert result.inflation_m == pytest.approx(_mean_speed_envelope_m(motion, 120.0))
+    assert result.inflation_m == pytest.approx(_mean_speed_envelope_m(_prepare_motion(motion), 120.0))
     assert result.base_min_distance_m is not None
 
 

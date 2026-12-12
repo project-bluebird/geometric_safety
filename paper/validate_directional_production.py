@@ -151,26 +151,22 @@ def interval_args(case: TurnCase, left: float, right: float) -> IntervalArgument
 
 
 def directional_reference(case: TurnCase, left: float, right: float, dps: int = 80) -> MPFloat:
-    args = interval_args(case, left, right)
     # Selection is allowed to use approximate geometry. All subsequent bounds
     # are recomputed from the original inputs, with independent integration.
     float_points: list[FloatArray] = []
     closest_points: list[FloatArray] = []
+    a_sample = ra.motion_from_knots(
+        ra.prepare_turn(case["a_heading0_deg"], case["a_target_heading_deg"], case["a_turn_rate_deg_sec"]),
+        case["a_speed_kt"],
+        case["speed_diff_kt"],
+    )
+    b_sample = ra.motion_from_knots(
+        ra.prepare_turn(case["b_heading0_deg"], case["b_target_heading_deg"], case["b_turn_rate_deg_sec"]),
+        case["b_speed_kt"],
+        case["speed_diff_kt"],
+    )
     for t in (left, right):
-        _, points, closest = ra._sample_relative_hull_at_time(
-            args[0],
-            args[1],
-            args[2],
-            args[3],
-            args[4],
-            args[5],
-            args[6],
-            args[7],
-            args[8],
-            args[9],
-            args[10],
-            t,
-        )
+        _, points, closest = ra._sample_relative_hull_at_time(case["rel_pos0"], a_sample, b_sample, t)
         float_points.append(points)
         closest_points.append(closest)
     combined_closest, _ = closest_point_on_convex_polygon(np.zeros(2), convex_hull(np.concatenate(float_points)))
@@ -275,10 +271,10 @@ def instrument_solver(source: str) -> tuple[ast.Module, ast.FunctionDef]:
 
 
 def traced_solver() -> StudySolver:
-    tree, function = instrument_solver(
-        inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
-    )
-    return compile_solver(tree, function, vars(ra), "<directional-validation>")
+    tree, function = instrument_solver(inspect.getsource(python_function(ra._solve_turns)))
+    adapter = python_function(ra._catch_up_projection_interval_with_turns_local)
+    solver, _ = compile_solver(tree, function, adapter, "<directional-validation>")
+    return solver
 
 
 def numerical_checks(n: int, seed: int) -> NumericalResult:

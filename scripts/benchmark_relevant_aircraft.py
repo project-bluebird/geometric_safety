@@ -22,7 +22,8 @@ import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
 from geometric_safety.util import NMI_TO_M
-from paper.instrumentation import copy_python_function, counted_python_function
+from paper.evaluation import fixed_time_benchmark_inputs
+from paper.instrumentation import copy_python_function, counted_turn_solver
 from scripts.demo_utils import local_xy_to_latlon
 
 
@@ -64,9 +65,7 @@ def count_fixed_time_evals(kwargs: ra.TurnInputs) -> tuple[int, tuple[bool, floa
     path near floating-point decision boundaries; benchmark decisions, diagnostics
     and timings are obtained separately from the compiled public solver.
     """
-    local_core, counter = counted_python_function(
-        ra._catch_up_projection_interval_with_turns_local, "_sample_relative_hull_at_time"
-    )
+    local_core, counter = counted_turn_solver(ra._catch_up_projection_interval_with_turns_local)
     public = copy_python_function(
         ra.catch_up_projection_interval_with_turns, {"_catch_up_projection_interval_with_turns_local": local_core}
     )
@@ -184,20 +183,8 @@ def run_isolated_benchmarks(random_cases: int) -> None:
     for scenario in scenarios:
         run_turn_aware(scenario.kwargs)
 
-    ra._min_distance_to_relative_hull_at_time(
-        rel_pos0=np.array([1000.0, -2000.0], dtype=np.float64),
-        a_heading0_deg=0.0,
-        a_target_heading_deg=30.0,
-        a_turn_rate_deg_sec=3.0,
-        a_min_speed_mps=150.0,
-        a_max_speed_mps=180.0,
-        b_heading0_deg=180.0,
-        b_target_heading_deg=180.0,
-        b_turn_rate_deg_sec=0.0,
-        b_min_speed_mps=140.0,
-        b_max_speed_mps=170.0,
-        t_s=30.0,
-    )
+    inner_kwargs = fixed_time_benchmark_inputs()
+    ra._min_distance_to_relative_hull_at_time(**inner_kwargs)
 
     print("=" * 88)
     print("Isolated Lateral-Solver Benchmarks")
@@ -219,22 +206,8 @@ def run_isolated_benchmarks(random_cases: int) -> None:
             f"{fixed_time_evals}, {mean_us:.2f}, {median_us:.2f}, {max_us:.2f}"
         )
 
-    inner_kwargs: dict[str, object] = {
-        "rel_pos0": np.array([5000.0, -7000.0], dtype=np.float64),
-        "a_heading0_deg": 10.0,
-        "a_target_heading_deg": 60.0,
-        "a_turn_rate_deg_sec": 2.5,
-        "a_min_speed_mps": 150.0,
-        "a_max_speed_mps": 180.0,
-        "b_heading0_deg": 240.0,
-        "b_target_heading_deg": 210.0,
-        "b_turn_rate_deg_sec": 1.5,
-        "b_min_speed_mps": 120.0,
-        "b_max_speed_mps": 160.0,
-        "t_s": 45.0,
-    }
     mean_us, median_us, max_us = benchmark_microseconds(ra._min_distance_to_relative_hull_at_time, inner_kwargs, 30000)
-    print("\nInner fixed-time distance evaluation")
+    print("\nFixed-time distance evaluation (warm Python call)")
     print(f"mean_us={mean_us:.2f}, median_us={median_us:.2f}, max_us={max_us:.2f}")
 
     rng = np.random.default_rng(12345)

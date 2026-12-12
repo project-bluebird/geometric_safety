@@ -33,6 +33,7 @@ from paper.benchmark_contracts import (
 from paper.benchmark_library_versions import (
     Case,
     Worker,
+    api_methods,
     close_workers,
     shutdown_process,
     start_worker,
@@ -645,6 +646,20 @@ def test_installed_candidate_does_not_fall_back_to_checkout(
     assert not output.exists()
 
 
+def test_benchmark_retains_first_pass_with_two_speed_allowances() -> None:
+    # The two quarter turns each contribute 4 * speed range * (1 - cos(pi/4)) / angular rate.
+    # Initial clearance is below the extra 25 m required for profile refinement.
+    case = Case(
+        "quarter-turns", "regression", 9279.0, 0.0, 0.0, 90.0, 300.0, 3.0, 0.0, 90.0, 300.0, 3.0, 0.25, 30.0, 9260.0
+    )
+    calls, inflation = api_methods(case)
+    expected = 2 * 4 * (0.5 * 1852 / 3600) * (1 - math.cos(math.pi / 4)) / math.radians(3)
+    assert inflation == pytest.approx(expected, abs=1e-12)
+    assert calls["interface_core_only"]()
+    assert calls["interface_prebuilt"]()
+    assert calls["interface_construct"]()
+
+
 def _profile_case_file(path: Path) -> Path:
     case = Case(
         "profile-recovery",
@@ -680,18 +695,19 @@ def test_benchmark_worker_accepts_real_profile_recovery(tmp_path: Path) -> None:
         worker.close()
 
 
+# Both controls change the same exit in a complete source copy. Fail if
+# the first-pass return changes so the intended mutation is always applied.
+_FIRST_PASS_RETURN = "    if safe or motions is None:\n        return result\n"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Benchmark workers record Linux CPU affinity")
 def test_benchmark_worker_rejects_a_lost_first_pass_acceptance(tmp_path: Path) -> None:
     source = _snapshot(tmp_path / "candidate")
     module = source / "geometric_safety/heading.py"
     text = module.read_text()
-    original = "    if safe or straight_geometry:\n        return result\n"
-    assert text.count(original) == 1
-    module.write_text(
-        text.replace(
-            original, '    if safe or straight_geometry:\n        return replace(result, status="unresolved")\n'
-        )
-    )
+    assert text.count(_FIRST_PASS_RETURN) == 1
+    rejection = _FIRST_PASS_RETURN.replace("return result", 'return replace(result, status="unresolved")')
+    module.write_text(text.replace(_FIRST_PASS_RETURN, rejection))
     with pytest.raises(RuntimeError, match="failed during preparation"):
         start_worker("current", _case_file(tmp_path / "cases.json"), tmp_path, source)
     assert "interface lost an effective-core acceptance" in (tmp_path / "current_worker.log").read_text()
@@ -705,9 +721,8 @@ def profile_reports(tmp_path_factory: pytest.TempPathFactory) -> tuple[ParityRep
     source = module.read_text()
     # Preserve the complete package and its actual first-pass calculation, but
     # expose the pre-refinement result contract and stop before refinement.
-    original = "    if safe or straight_geometry:\n        return result\n"
-    assert source.count(original) == 1
-    source = source.replace(original, "    return result\n")
+    assert source.count(_FIRST_PASS_RETURN) == 1
+    source = source.replace(_FIRST_PASS_RETURN, "    return result\n")
     for field in (
         "    profile_min_distance_lower_bound_m: float | None = None\n",
         "    profile_bound_interval_s: tuple[float, float] | None = None\n",

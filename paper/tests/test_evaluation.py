@@ -1,6 +1,7 @@
 """Smoke tests for the manuscript evaluation helpers."""
 
 import csv
+from dataclasses import replace
 import gzip
 import json
 from pathlib import Path
@@ -74,6 +75,15 @@ def test_turn_local_core_matches_public_api_default_interval() -> None:
     assert public_result[0] == local_result[0]
     assert public_result[1] == pytest.approx(local_result[1], abs=1e-9)
     assert public_result[2] == pytest.approx(local_result[2], abs=1e-9)
+
+
+@pytest.mark.parametrize("horizon", [120, np.float32(120), 120.0])
+def test_count_fixed_time_evals_accepts_mixed_horizon_types(horizon: float) -> None:
+    encounter = Encounter(50000.0, 0.0, 0.0, 45.0, 300.0, 1.5, 90.0, 90.0, 280.0, 0.0, 20.0, horizon)
+    expected = evaluate_proposed(replace(encounter, projection_time_s=120.0))
+    count, outcome = count_fixed_time_evals(encounter, dt_min_s=3.0, use_interval_local_lipschitz=True)
+    assert count == 1
+    assert outcome == expected == evaluate_proposed(encounter)
 
 
 def test_count_fixed_time_evals_matches_compiled_outcome() -> None:

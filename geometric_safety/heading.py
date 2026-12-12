@@ -33,25 +33,27 @@ from dataclasses import dataclass, replace
 import math
 from typing import Literal
 
+import numba
 import numpy as np
 from numpy.typing import NDArray
 
-from geometric_safety._speed_profiles import certify_speed_profiles, prepare_motion
+from geometric_safety._motion import Motion, motion_from_knots, motion_from_mps
+from geometric_safety._speed_profiles import certify_speed_profiles
 from geometric_safety.relevant_aircraft import (
     DIAGNOSTIC_INTERVAL_BOUND,
     DIAGNOSTIC_SAMPLED_MINIMUM,
     DIAGNOSTIC_STRAIGHT_MINIMUM,
     DIAGNOSTIC_UNAVAILABLE,
+    NO_DEVIATION,
     NUMERICAL_SCALAR_LIMIT,
-    TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT,
     TURN_TIME_CERT_MIN_INTERVAL_S,
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
-    _catch_up_projection_interval_with_turns_local,
     _geometry_within_numerical_domain,
+    _solve_turns,
     _straight_displacement_hull,
     _straight_hull_projection_interval,
 )
-from geometric_safety.util import KT_TO_MPS, heading_diff, shortest_turn_parameters
+from geometric_safety.util import KT_TO_MPS, heading_diff, speed_bounds_mps
 
 # Matches the exclusion band used to validate the profile refinement.
 # It is additional required clearance, not a proved bound on rounding error.
@@ -177,6 +179,8 @@ def _validated_heading_query(
 
 
 def _turn_angle_deg(motion: HeadingMotion) -> float:
+    if motion.heading0_deg == motion.target_heading_deg:
+        return 0.0
     # Passing abs_diff explicitly avoids repeated Numba dispatch after JIT warm-up.
     # heading_diff preserves the exact input-difference side at wrap boundaries.
     return float(heading_diff(motion.heading0_deg, motion.target_heading_deg, False))
@@ -194,72 +198,107 @@ def _unsupported_reason(motion: HeadingMotion) -> str | None:
     return None
 
 
-def _mean_speed_envelope_m(motion: HeadingMotion, horizon_s: float) -> float:
-    """Horizon maximum of the mean-speed position envelope, stable near zero."""
-    rho = motion.speed_max_mps - motion.speed_min_mps
-    if rho == 0.0 or horizon_s == 0.0 or motion.heading0_deg == motion.target_heading_deg:
-        return 0.0
-    angle_deg, signed_rate_deg_s, turn_duration_s = shortest_turn_parameters(
-        motion.heading0_deg, motion.target_heading_deg, motion.turn_rate_deg_s
+def _rate_underflows(motion: HeadingMotion) -> bool:
+    """A positive turn rate may round to zero when converted to radians."""
+    return (
+        motion.turn_rate_deg_s > 0.0 and math.radians(motion.turn_rate_deg_s) == 0.0 and _turn_angle_deg(motion) != 0.0
     )
-    if angle_deg == 0.0:
+
+
+def _prepare_motion(motion: HeadingMotion) -> Motion:
+    return motion_from_mps(
+        motion.heading0_deg,
+        motion.target_heading_deg,
+        motion.turn_rate_deg_s,
+        motion.speed_min_mps,
+        motion.speed_max_mps,
+    )
+
+
+def _mean_speed_envelope_m(motion: Motion, horizon_s: float) -> float:
+    """Horizon maximum of the mean-speed position envelope, stable near zero."""
+    rho = motion.max_mps - motion.min_mps
+    if rho == 0.0 or horizon_s == 0.0 or motion.turn.angle_deg == 0.0:
         return 0.0
-    active_time = min(horizon_s, turn_duration_s)
-    theta = abs(signed_rate_deg_s) * active_time * (math.pi / 180.0)
+    active_time = min(horizon_s, motion.turn.duration_s)
+    theta = abs(motion.turn.rate_deg_s) * active_time * (math.pi / 180.0)
     quarter_theta = 0.25 * theta
     sinc = math.sin(quarter_theta) / quarter_theta if quarter_theta != 0.0 else 1.0
     # Equivalent to 8*rho/omega*sin(theta/4)^2, without dividing by tiny omega.
     return (rho * active_time) * (0.5 * theta * sinc * sinc)
 
 
-def _inflation_m(
-    a: HeadingMotion,
-    b: HeadingMotion,
-    horizon_s: float,
-    relative_position_error_m: float,
-    relative_velocity_error_mps: float,
-    *,
-    include_speed_profiles: bool = True,
-) -> float:
-    terms = [
-        relative_position_error_m,
-        relative_velocity_error_mps * horizon_s,
-    ]
-    if include_speed_profiles:
-        terms.extend((_mean_speed_envelope_m(a, horizon_s), _mean_speed_envelope_m(b, horizon_s)))
-    for motion in (a, b):
-        chord = 2.0 * math.sin(math.radians(motion.heading_deviation_max_deg) * 0.5)
-        terms.append((motion.speed_max_mps * horizon_s) * chord)
-    return sum(terms)
+def _heading_error_m(motion: HeadingMotion, horizon_s: float) -> float:
+    if motion.heading_deviation_max_deg == 0.0:
+        return 0.0
+    chord = 2.0 * math.sin(math.radians(motion.heading_deviation_max_deg) * 0.5)
+    return (motion.speed_max_mps * horizon_s) * chord
+
+
+@numba.njit(cache=True, fastmath=False)
+def _centre_and_width_kt(lower_mps: float, upper_mps: float) -> tuple[float, float]:
+    centre = (lower_mps * 0.5 + upper_mps * 0.5) / KT_TO_MPS
+    lower = math.nextafter(lower_mps / KT_TO_MPS, -math.inf) if lower_mps > 0.0 else 0.0
+    upper = math.nextafter(upper_mps / KT_TO_MPS, math.inf) if upper_mps > 0.0 else 0.0
+    return centre, max(centre - lower, upper - centre)
+
+
+@numba.njit(cache=True, fastmath=False)
+def _common_speed_bounds_kt(
+    a_min: float, a_max: float, b_min: float, b_max: float
+) -> tuple[float, float, float] | None:
+    """Round outwards until the reconstructed m/s intervals enclose both inputs."""
+    a, width_a = _centre_and_width_kt(a_min, a_max)
+    b, width_b = _centre_and_width_kt(b_min, b_max)
+    half_width = max(width_a, width_b)
+    for _ in range(64):
+        a_lo, a_hi = speed_bounds_mps(a, half_width)
+        b_lo, b_hi = speed_bounds_mps(b, half_width)
+        if a_lo <= a_min and a_hi >= a_max and b_lo <= b_min and b_hi >= b_max:
+            return a, b, half_width
+        half_width = math.nextafter(half_width, math.inf)
+    return None
 
 
 def _enclosing_common_speed_bounds_kt(a: HeadingMotion, b: HeadingMotion) -> tuple[float, float, float] | None:
-    """Enclose both independent m/s intervals in the kernel's shared half-width.
+    """The common half-width can enlarge the narrower interval in the base hull."""
+    return _common_speed_bounds_kt(a.speed_min_mps, a.speed_max_mps, b.speed_min_mps, b.speed_max_mps)
 
-    Repeated outward rounding is checked against the exact floating operations
-    used by the kernel to reconstruct the m/s endpoints. The narrower interval
-    may be enlarged substantially; this affects acceptance, not coverage.
-    """
-    motions = (a, b)
-    centres = tuple((motion.speed_min_mps * 0.5 + motion.speed_max_mps * 0.5) / KT_TO_MPS for motion in motions)
-    lower_kt = tuple(
-        math.nextafter(motion.speed_min_mps / KT_TO_MPS, -math.inf) if motion.speed_min_mps > 0.0 else 0.0
-        for motion in motions
+
+@numba.njit(cache=True, fastmath=False)
+def _base_turn_query(
+    relative_position: NDArray[np.float64],
+    a: Motion,
+    b: Motion,
+    threshold: float,
+    horizon_s: float,
+    diagnostic_out: NDArray[np.float64],
+) -> tuple[bool, float, float] | None:
+    """Enlarge just the base speed hull, preserving the two prepared turns."""
+    bounds = _common_speed_bounds_kt(a.min_mps, a.max_mps, b.min_mps, b.max_mps)
+    if bounds is None:
+        return None
+    centre_a, centre_b, width = bounds
+    base_a = motion_from_knots(a.turn, centre_a, width)
+    base_b = motion_from_knots(b.turn, centre_b, width)
+    if max(base_a.max_mps, base_b.max_mps) > NUMERICAL_SCALAR_LIMIT or not _geometry_within_numerical_domain(
+        relative_position, (base_a.max_mps + base_b.max_mps) * horizon_s, threshold
+    ):
+        return None
+    if max(centre_a, centre_b, width) > NUMERICAL_SCALAR_LIMIT:
+        return False, math.nan, math.nan
+    return _solve_turns(
+        rel_pos0=relative_position,
+        a=base_a,
+        b=base_b,
+        separation_threshold_m=threshold,
+        projection_time_s=horizon_s,
+        use_interval_local_lipschitz=TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
+        bounds=NO_DEVIATION,
+        min_cert_interval_s=TURN_TIME_CERT_MIN_INTERVAL_S,
+        directional_mode=2,
+        diagnostic_out=diagnostic_out,
     )
-    upper_kt = tuple(
-        math.nextafter(motion.speed_max_mps / KT_TO_MPS, math.inf) if motion.speed_max_mps > 0.0 else 0.0
-        for motion in motions
-    )
-    half_width = max(max(centre - lower, upper - centre) for centre, lower, upper in zip(centres, lower_kt, upper_kt))
-    for _ in range(64):
-        if all(
-            max(centre - half_width, 0.0) * KT_TO_MPS <= motion.speed_min_mps
-            and (centre + half_width) * KT_TO_MPS >= motion.speed_max_mps
-            for centre, motion in zip(centres, motions)
-        ):
-            return centres[0], centres[1], half_width
-        half_width = math.nextafter(half_width, math.inf)
-    return None
 
 
 def _straight_query(
@@ -336,23 +375,37 @@ def _certify_heading_separation(
         if reason is not None:
             return HeadingAssuranceResult("unsupported", f"{label}: {reason}", 0.0)
 
-    a_turns = _turn_angle_deg(a) != 0.0
-    b_turns = _turn_angle_deg(b) != 0.0
-    if a_turns and math.radians(a.turn_rate_deg_s) == 0.0:
+    if _rate_underflows(a):
         return HeadingAssuranceResult("unresolved", "a: angular rate is below numerical range", 0.0)
-    if b_turns and math.radians(b.turn_rate_deg_s) == 0.0:
+    if _rate_underflows(b):
         return HeadingAssuranceResult("unresolved", "b: angular rate is below numerical range", 0.0)
 
-    inflation = _inflation_m(a, b, horizon_s, relative_position_error_m, relative_velocity_error_mps)
-    threshold = separation_threshold_m + inflation
-    scales = (
-        a.speed_max_mps,
-        b.speed_max_mps,
-        horizon_s,
+    # Equivalent headings can be represented by different full revolutions.
+    stationary = horizon_s == 0.0 or a.speed_max_mps == b.speed_max_mps == 0.0
+    motions = None
+    if not stationary and (a.heading0_deg != a.target_heading_deg or b.heading0_deg != b.target_heading_deg):
+        prepared_a, prepared_b = _prepare_motion(a), _prepare_motion(b)
+        if prepared_a.turn.angle_deg != 0.0 or prepared_b.turn.angle_deg != 0.0:
+            motions = (prepared_a, prepared_b)
+
+    # Only the base hull uses a common speed allowance. The mean-speed
+    # envelope and profile checks use the two declared intervals.
+    position_errors = (relative_position_error_m, relative_velocity_error_mps * horizon_s)
+    heading_errors = (_heading_error_m(a, horizon_s), _heading_error_m(b, horizon_s))
+    speed_errors = (
+        ()
+        if motions is None
+        else (
+            _mean_speed_envelope_m(motions[0], horizon_s),
+            _mean_speed_envelope_m(motions[1], horizon_s),
+        )
     )
+    inflation = sum((*position_errors, *speed_errors, *heading_errors))
+    threshold = separation_threshold_m + inflation
+    max_scale = max(a.speed_max_mps, b.speed_max_mps, horizon_s)
     relative_position = np.asarray(relative_position_m, dtype=np.float64)
     travel_m = (a.speed_max_mps + b.speed_max_mps) * horizon_s
-    if not all(value <= NUMERICAL_SCALAR_LIMIT for value in scales) or not _geometry_within_numerical_domain(
+    if max_scale > NUMERICAL_SCALAR_LIMIT or not _geometry_within_numerical_domain(
         relative_position, travel_m, threshold
     ):
         return HeadingAssuranceResult("unresolved", "geometry or envelope exceeds numerical range", inflation)
@@ -360,53 +413,15 @@ def _certify_heading_separation(
     diagnostic_kind: Literal["straight_minimum", "sampled_minimum", "interval_bound"] = "straight_minimum"
     bound_interval: tuple[float, float] | None = None
     base_closest_time: float | None = None
-    stationary_geometry = horizon_s == 0.0 or a.speed_max_mps == b.speed_max_mps == 0.0
-    straight_geometry = stationary_geometry or not (a_turns or b_turns)
-    if straight_geometry:
+    if motions is None:
         safe, distance, closest_time = _straight_query(relative_position, a, b, threshold, horizon_s)
         base_closest_time = float(closest_time)
     else:
-        speed_bounds = _enclosing_common_speed_bounds_kt(a, b)
-        if speed_bounds is None:
-            return HeadingAssuranceResult(
-                "unresolved", "speed conversion could not enclose the declared bounds", inflation
-            )
-        a_speed_kt, b_speed_kt, half_width_kt = speed_bounds
-        a_max_speed_mps = (a_speed_kt + half_width_kt) * KT_TO_MPS
-        b_max_speed_mps = (b_speed_kt + half_width_kt) * KT_TO_MPS
-        if (
-            a_max_speed_mps > NUMERICAL_SCALAR_LIMIT
-            or b_max_speed_mps > NUMERICAL_SCALAR_LIMIT
-            or not _geometry_within_numerical_domain(
-                relative_position, (a_max_speed_mps + b_max_speed_mps) * horizon_s, threshold
-            )
-        ):
-            return HeadingAssuranceResult("unresolved", "enlarged speed hull exceeds numerical range", inflation)
         diagnostic_out = np.array((DIAGNOSTIC_UNAVAILABLE, math.nan, math.nan), dtype=np.float64)
-        # Explicit defaults keep Numba on its normal dispatch path for repeated queries.
-        safe, distance, closest_time = _catch_up_projection_interval_with_turns_local(
-            rel_pos0=relative_position,
-            a_heading0_deg=a.heading0_deg,
-            a_target_heading_deg=a.target_heading_deg,
-            a_speed_kt=a_speed_kt,
-            a_turn_rate_deg_sec=a.turn_rate_deg_s,
-            b_heading0_deg=b.heading0_deg,
-            b_target_heading_deg=b.target_heading_deg,
-            b_speed_kt=b_speed_kt,
-            b_turn_rate_deg_sec=b.turn_rate_deg_s,
-            separation_threshold_m=threshold,
-            speed_diff_kt=half_width_kt,
-            projection_time_s=horizon_s,
-            use_interval_local_lipschitz=TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
-            turn_speed_schedule_uncertainty_kt=TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT,
-            min_cert_interval_s=TURN_TIME_CERT_MIN_INTERVAL_S,
-            eta_const_m=0.0,
-            eta_rate_mps=0.0,
-            turn_delay_max_s=0.0,
-            turn_rate_error_max=0.0,
-            directional_mode=2,
-            diagnostic_out=diagnostic_out,
-        )
+        base = _base_turn_query(relative_position, motions[0], motions[1], threshold, horizon_s, diagnostic_out)
+        if base is None:
+            return HeadingAssuranceResult("unresolved", "enlarged speed hull exceeds numerical range", inflation)
+        safe, distance, closest_time = base
         if diagnostic_out[0] == DIAGNOSTIC_INTERVAL_BOUND:
             diagnostic_kind = "interval_bound"
             bound_interval = (float(diagnostic_out[1]), float(diagnostic_out[2]))
@@ -437,24 +452,14 @@ def _certify_heading_separation(
     )
     # The straight hull is already exact for bounded speed profiles. Refinement
     # with a larger clearance requirement cannot add a straight acceptance.
-    if safe or straight_geometry:
+    if safe or motions is None:
         return result
-    additional_error_m = float(
-        _inflation_m(
-            a, b, horizon_s, relative_position_error_m, relative_velocity_error_mps, include_speed_profiles=False
-        )
-    )
-    a_parameters = prepare_motion(
-        a.heading0_deg, a.target_heading_deg, a.turn_rate_deg_s, a.speed_min_mps, a.speed_max_mps
-    )
-    b_parameters = prepare_motion(
-        b.heading0_deg, b.target_heading_deg, b.turn_rate_deg_s, b.speed_min_mps, b.speed_max_mps
-    )
+    additional_error_m = sum((*position_errors, *heading_errors))
     # Explicit arguments avoid the dispatch overhead of omitted Numba defaults.
     refined, lower, left, right = certify_speed_profiles(
         relative_position,
-        a_parameters,
-        b_parameters,
+        motions[0],
+        motions[1],
         horizon_s,
         separation_threshold_m + additional_error_m + PROFILE_REFINEMENT_MARGIN_M,
         TURN_TIME_CERT_MIN_INTERVAL_S,

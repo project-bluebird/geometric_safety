@@ -15,8 +15,10 @@ import math
 import numpy as np
 import pytest
 
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.relevant_aircraft import (
     DIAGNOSTIC_SAMPLED_MINIMUM,
+    DeviationBounds,
     TurnInputs,
     _catch_up_projection_interval_with_turns_local,
     _closest_time_from_projection,
@@ -29,7 +31,6 @@ from geometric_safety.relevant_aircraft import (
     _turn_displacement_basis,
     _turn_execution_envelope_m,
     _turn_speed_schedule_envelope_m,
-    _unwrapped_heading_deg_at_time,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
     compute_relative_velocity_hull,
@@ -354,16 +355,8 @@ class TestHelpers:
 
         hull = _relative_position_hull_at_time(
             rel_pos0=rel_pos0,
-            a_heading0_deg=0.0,
-            a_target_heading_deg=45.0,
-            a_turn_rate_deg_sec=3.0,
-            a_min_speed_mps=a_min,
-            a_max_speed_mps=a_max,
-            b_heading0_deg=210.0,
-            b_target_heading_deg=180.0,
-            b_turn_rate_deg_sec=2.0,
-            b_min_speed_mps=b_min,
-            b_max_speed_mps=b_max,
+            a=Motion(prepare_turn(0.0, 45.0, 3.0), a_min, a_max),
+            b=Motion(prepare_turn(210.0, 180.0, 2.0), b_min, b_max),
             t_s=t_s,
         )
         a_basis = _turn_displacement_basis(0.0, 45.0, 3.0, t_s)
@@ -440,16 +433,8 @@ class TestHelpers:
 
         actual_hull = _relative_position_hull_at_time(
             rel_pos0=rel_pos0,
-            a_heading0_deg=0.0,
-            a_target_heading_deg=45.0,
-            a_turn_rate_deg_sec=3.0,
-            a_min_speed_mps=a_min,
-            a_max_speed_mps=a_max,
-            b_heading0_deg=210.0,
-            b_target_heading_deg=180.0,
-            b_turn_rate_deg_sec=2.0,
-            b_min_speed_mps=b_min,
-            b_max_speed_mps=b_max,
+            a=Motion(prepare_turn(0.0, 45.0, 3.0), a_min, a_max),
+            b=Motion(prepare_turn(210.0, 180.0, 2.0), b_min, b_max),
             t_s=t_s,
         )
         reference_corners = _speed_rectangle_corner_points(
@@ -491,17 +476,11 @@ class TestHelpers:
         t1_s = 66.0
         global_lipschitz = a_max + b_max
 
+        a = Motion(prepare_turn(a_heading0, a_target, a_turn_rate_deg_sec), a_min, a_max)
+        b = Motion(prepare_turn(b_heading0, b_target, b_turn_rate_deg_sec), b_min, b_max)
         local_lipschitz = _interval_local_lipschitz_mps(
-            a_heading0_deg=a_heading0,
-            a_target_heading_deg=a_target,
-            a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-            a_min_speed_mps=a_min,
-            a_max_speed_mps=a_max,
-            b_heading0_deg=b_heading0,
-            b_target_heading_deg=b_target,
-            b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-            b_min_speed_mps=b_min,
-            b_max_speed_mps=b_max,
+            a,
+            b,
             t0_s=t0_s,
             t1_s=t1_s,
             global_lipschitz_mps=global_lipschitz,
@@ -510,8 +489,8 @@ class TestHelpers:
         sampled_max = 0.0
         sample_times = np.linspace(t0_s, t1_s, 4001)
         for t_s in sample_times:
-            a_heading = _unwrapped_heading_deg_at_time(a_heading0, a_target, a_turn_rate_deg_sec, float(t_s))
-            b_heading = _unwrapped_heading_deg_at_time(b_heading0, b_target, b_turn_rate_deg_sec, float(t_s))
+            a_heading = min(a_target, a_heading0 + a_turn_rate_deg_sec * t_s)
+            b_heading = max(b_target, b_heading0 - b_turn_rate_deg_sec * t_s)
             delta_heading = a_heading - b_heading
             for a_speed in (a_min, a_max):
                 for b_speed in (b_min, b_max):
@@ -519,6 +498,22 @@ class TestHelpers:
 
         assert local_lipschitz >= sampled_max - 1e-9
         assert local_lipschitz <= global_lipschitz + 1e-12
+
+    @pytest.mark.parametrize("swap", [False, True])
+    @pytest.mark.parametrize(
+        ("left", "right", "peak_angle"),
+        [(0.0, 120.0, 60.0), (15.0, 30.0, 60.0), (60.0, 100.0, 30.0), (90.0, 120.0, 0.0)],
+    )
+    def test_peak_relative_speed_at_first_turn_completion(
+        self, swap: bool, left: float, right: float, peak_angle: float
+    ) -> None:
+        # Both turn through north. The relative angle grows by two degrees
+        # per second until 30 s, then shrinks by one per second until 90 s.
+        fast = Motion(prepare_turn(330.0, 60.0, 3.0), 100.0, 100.0)
+        slow = Motion(prepare_turn(330.0, 60.0, 1.0), 100.0, 100.0)
+        a, b = (slow, fast) if swap else (fast, slow)
+        expected = 200.0 * math.sin(math.radians(peak_angle / 2.0))
+        assert _interval_local_lipschitz_mps(a, b, left, right, 200.0) == pytest.approx(expected)
 
     def test_turn_aware_global_lipschitz_mode_is_more_conservative(self) -> None:
         """
@@ -558,13 +553,7 @@ class TestHelpers:
     def test_turn_speed_schedule_envelope_matches_proven_bound(self) -> None:
         """The envelope should equal delta * t_a * (1 - cos(theta_a)) / theta_a in scope."""
         envelope_m = _turn_speed_schedule_envelope_m(
-            heading0_deg=0.0,
-            target_heading_deg=90.0,
-            turn_rate_deg_sec=3.0,
-            t_s=30.0,
-            schedule_uncertainty_kt=50.0,
-            min_speed_mps=100.0,
-            max_speed_mps=200.0,
+            Motion(prepare_turn(0.0, 90.0, 3.0), 100.0, 200.0), 30.0, 50.0 * KT_TO_MPS
         )
 
         theta_a = 90.0 * DEG_TO_RAD
@@ -576,13 +565,7 @@ class TestHelpers:
         for sweep_deg in (10.0, 30.0, 60.0, 90.0):
             for t_s in (5.0, 15.0, 30.0, 120.0):
                 envelope_m = _turn_speed_schedule_envelope_m(
-                    heading0_deg=0.0,
-                    target_heading_deg=sweep_deg,
-                    turn_rate_deg_sec=3.0,
-                    t_s=t_s,
-                    schedule_uncertainty_kt=25.0,
-                    min_speed_mps=100.0,
-                    max_speed_mps=200.0,
+                    Motion(prepare_turn(0.0, sweep_deg, 3.0), 100.0, 200.0), t_s, 25.0 * KT_TO_MPS
                 )
                 t_active = min(t_s, sweep_deg / 3.0)
                 theta_active = 3.0 * DEG_TO_RAD * t_active
@@ -592,13 +575,7 @@ class TestHelpers:
     def test_turn_speed_schedule_envelope_beyond_ninety_uses_fallback(self) -> None:
         """Sweeps beyond 90 degrees should use the unconditional fallback bound."""
         envelope_m = _turn_speed_schedule_envelope_m(
-            heading0_deg=0.0,
-            target_heading_deg=150.0,
-            turn_rate_deg_sec=3.0,
-            t_s=50.0,
-            schedule_uncertainty_kt=10.0,
-            min_speed_mps=100.0,
-            max_speed_mps=200.0,
+            Motion(prepare_turn(0.0, 150.0, 3.0), 100.0, 200.0), 50.0, 10.0 * KT_TO_MPS
         )
 
         theta_a = 150.0 * DEG_TO_RAD
@@ -613,17 +590,10 @@ class TestHelpers:
         interval width is below ~0.854 * delta, which would break the
         nondecreasing-envelope hypothesis of the inflated interval certificate.
         """
-        kwargs = {
-            "heading0_deg": 0.0,
-            "target_heading_deg": 180.0,
-            "turn_rate_deg_sec": 3.0,
-            "schedule_uncertainty_kt": 20.0,
-            "min_speed_mps": 133.0,
-            "max_speed_mps": 135.0,
-        }
+        motion = Motion(prepare_turn(0.0, 180.0, 3.0), 133.0, 135.0)
         # Before the pi/2 crossing (25 s -> 75 degrees completed) the value must
         # already be the fallback form, selected from the 180-degree total sweep.
-        envelope_m = _turn_speed_schedule_envelope_m(t_s=25.0, **kwargs)
+        envelope_m = _turn_speed_schedule_envelope_m(motion, 25.0, 20.0 * KT_TO_MPS)
         theta_a = 3.0 * DEG_TO_RAD * 25.0
         amplitude = min(2.0 * 20.0 * KT_TO_MPS, 135.0 - 133.0)
         expected = amplitude * 4.0 * 25.0 * (1.0 - math.cos(0.5 * theta_a)) / theta_a
@@ -632,45 +602,27 @@ class TestHelpers:
     def test_turn_speed_schedule_envelope_is_nondecreasing_across_pi_over_two(self) -> None:
         """Regression: the envelope must never decrease in time for any sweep."""
         for width_mps in (2.0, 8.0, 60.0):
-            kwargs = {
-                "heading0_deg": 0.0,
-                "target_heading_deg": 180.0,
-                "turn_rate_deg_sec": 3.0,
-                "schedule_uncertainty_kt": 20.0,
-                "min_speed_mps": 134.0 - 0.5 * width_mps,
-                "max_speed_mps": 134.0 + 0.5 * width_mps,
-            }
-            values = [_turn_speed_schedule_envelope_m(t_s=t_s, **kwargs) for t_s in np.arange(0.5, 90.0, 0.5)]
+            motion = Motion(prepare_turn(0.0, 180.0, 3.0), 134.0 - 0.5 * width_mps, 134.0 + 0.5 * width_mps)
+            values = [
+                _turn_speed_schedule_envelope_m(motion, t_s, 20.0 * KT_TO_MPS) for t_s in np.arange(0.5, 90.0, 0.5)
+            ]
             diffs = np.diff(np.asarray(values))
             assert float(diffs.min()) >= -1e-9
 
     def test_turn_speed_schedule_envelope_is_zero_for_straight_flight(self) -> None:
         """The envelope should vanish when no turn is flown."""
         envelope_m = _turn_speed_schedule_envelope_m(
-            heading0_deg=45.0,
-            target_heading_deg=45.0,
-            turn_rate_deg_sec=0.0,
-            t_s=600.0,
-            schedule_uncertainty_kt=50.0,
-            min_speed_mps=100.0,
-            max_speed_mps=200.0,
+            Motion(prepare_turn(45.0, 45.0, 0.0), 100.0, 200.0), 600.0, 50.0 * KT_TO_MPS
         )
 
         assert envelope_m == pytest.approx(0.0, abs=1e-12)
 
     def test_turn_execution_envelope_saturates_after_turn(self) -> None:
         """The execution envelope should stop growing once the turn window passes."""
-        kwargs = {
-            "heading0_deg": 0.0,
-            "target_heading_deg": 60.0,
-            "turn_rate_deg_sec": 3.0,
-            "max_speed_mps": 128.6,
-            "turn_delay_max_s": 5.0,
-            "turn_rate_error_max": 0.1,
-        }
-        early = _turn_execution_envelope_m(t_s=10.0, **kwargs)
-        at_saturation = _turn_execution_envelope_m(t_s=25.0, **kwargs)
-        late = _turn_execution_envelope_m(t_s=600.0, **kwargs)
+        motion = Motion(prepare_turn(0.0, 60.0, 3.0), 128.6, 128.6)
+        early = _turn_execution_envelope_m(motion, 10.0, turn_delay_max_s=5.0, turn_rate_error_max=0.1)
+        at_saturation = _turn_execution_envelope_m(motion, 25.0, turn_delay_max_s=5.0, turn_rate_error_max=0.1)
+        late = _turn_execution_envelope_m(motion, 600.0, turn_delay_max_s=5.0, turn_rate_error_max=0.1)
 
         assert 0.0 < early < at_saturation
         assert late == pytest.approx(at_saturation, rel=1e-12)
@@ -679,21 +631,9 @@ class TestHelpers:
         """Constant and linear envelope terms should add exactly."""
         eta_m = _deviation_envelope_m(
             t_s=100.0,
-            eta_const_m=100.0,
-            eta_rate_mps=2.5,
-            a_heading0_deg=0.0,
-            a_target_heading_deg=0.0,
-            a_turn_rate_deg_sec=0.0,
-            a_min_speed_mps=100.0,
-            a_max_speed_mps=150.0,
-            b_heading0_deg=180.0,
-            b_target_heading_deg=180.0,
-            b_turn_rate_deg_sec=0.0,
-            b_min_speed_mps=100.0,
-            b_max_speed_mps=150.0,
-            turn_speed_schedule_uncertainty_kt=0.0,
-            turn_delay_max_s=0.0,
-            turn_rate_error_max=0.0,
+            a=Motion(prepare_turn(0.0, 0.0, 0.0), 100.0, 150.0),
+            b=Motion(prepare_turn(180.0, 180.0, 0.0), 100.0, 150.0),
+            bounds=DeviationBounds(100.0, 2.5, 0.0, 0.0, 0.0),
         )
 
         assert eta_m == pytest.approx(100.0 + 2.5 * 100.0, rel=1e-12)
@@ -757,6 +697,32 @@ class TestHelpers:
         assert result_no_buffer[0] == result_large_buffer[0]
         assert result_no_buffer[1] == pytest.approx(result_large_buffer[1], abs=1e-9)
         assert result_no_buffer[2] == pytest.approx(result_large_buffer[2], abs=1e-9)
+
+    @pytest.mark.parametrize(("initial_m", "accepted"), [(9750.0, True), (9650.0, False)])
+    def test_turn_schedule_allowance_in_knots(self, initial_m: float, accepted: bool) -> None:
+        # Both aircraft fly the same quarter turn. A 10 kt allowance adds
+        # 2 * (10 * 1852 / 3600) / (pi / 60) = 196.50 m to the required gap.
+        # At full sweep the speed difference can close that same distance
+        # eastwards while opening it northwards.
+        allowance = 2 * (10 * 1852 / 3600) / (math.pi / 60)
+        endpoint = math.hypot(initial_m - allowance, allowance)
+        assert (endpoint >= 9260.0 + allowance) == accepted
+        safe, _, _ = _catch_up_projection_interval_with_turns_local(
+            rel_pos0=np.array([initial_m, 0.0]),
+            a_heading0_deg=0.0,
+            a_target_heading_deg=90.0,
+            a_speed_kt=300.0,
+            a_turn_rate_deg_sec=3.0,
+            b_heading0_deg=0.0,
+            b_target_heading_deg=90.0,
+            b_speed_kt=300.0,
+            b_turn_rate_deg_sec=3.0,
+            speed_diff_kt=10.0,
+            turn_speed_schedule_uncertainty_kt=10.0,
+            projection_time_s=30.0,
+            separation_threshold_m=9260.0,
+        )
+        assert safe is accepted
 
     def test_turn_speed_schedule_uncertainty_can_flip_a_marginal_safe_case(self) -> None:
         """A large turn-only robustness buffer should make a near-threshold safe case unsafe."""

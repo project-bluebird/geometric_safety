@@ -7,13 +7,12 @@ certificate calculation, so the arbitrary-precision reference stays independent.
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
+import inspect
 import math
 from types import FunctionType
 from typing import Protocol, TypedDict, Unpack, cast
 
 from mpmath.ctx_mp_python import _mpf
-import numba
 import numpy as np
 from numpy.typing import NDArray
 
@@ -69,6 +68,7 @@ class SolverInputs(TurnCase, total=False):
 
 class ProductionArguments(SolverInputs, total=False):
     directional_mode: int
+    diagnostic_out: FloatArray | None
 
 
 class ProductionSolver(Protocol):
@@ -126,17 +126,45 @@ def trace_writes(expressions: tuple[str, ...]) -> list[ast.stmt]:
 
 
 def compile_solver(
-    tree: ast.Module, function: ast.FunctionDef, globals_: Mapping[str, object], filename: str
-) -> StudySolver:
-    ast.fix_missing_locations(tree)
-    namespace = dict(globals_)
-    exec(compile(tree, filename, "exec"), namespace)
-    compiled = namespace[function.name]
-    if not isinstance(compiled, FunctionType):
-        raise RuntimeError("Instrumented solver did not compile to a function")
-    # AST-generated keyword signatures and Numba dispatchers cannot be expressed
-    # by the compiler's dynamic return type. The study contract is checked above.
-    return cast("StudySolver", numba.njit(fastmath=True)(compiled))
+    tree: ast.Module, function: ast.FunctionDef, entry: FunctionType, filename: str
+) -> tuple[StudySolver, str]:
+    """Compile the same two functions that the audit archives for replay."""
+    # Forward only the extra study arguments. The adapter retains its own
+    # validation, unit conversions and production defaults.
+    wrapper = ast.parse(inspect.getsource(entry))
+    if len(wrapper.body) != 1 or not isinstance(wrapper.body[0], ast.FunctionDef):
+        raise RuntimeError("Production turn adapter structure changed")
+    outer = wrapper.body[0]
+    calls = [
+        node
+        for node in ast.walk(outer)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_solve_turns"
+    ]
+    require_hooks(len(calls), 1, "prepared solver call")
+    for arg, default in zip(function.args.args[-len(function.args.defaults) :], function.args.defaults, strict=True):
+        if arg.arg in ("study_trace", "study_guard"):
+            outer.args.args.append(arg)
+            outer.args.defaults.append(default)
+            calls[0].keywords.append(ast.keyword(arg=arg.arg, value=ast.Name(id=arg.arg, ctx=ast.Load())))
+
+    # Bind the adapter to the instrumented kernel in its own module. Import
+    # only the other dependencies from the selected production package.
+    outer.name, function.name = function.name, "_solve_turns"
+    tree.body.append(outer)
+    for definition in (function, outer):
+        definition.decorator_list = [ast.parse("numba.njit(fastmath=True)", mode="eval").body]
+    dependencies = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in entry.__globals__
+    }
+    dependencies.discard(function.name)
+    imports = ",\n    ".join(sorted(dependencies))
+    source = f"from {entry.__module__} import (\n    {imports},\n)\n\n{ast.unparse(ast.fix_missing_locations(tree))}"
+    namespace: dict[str, object] = {"__name__": "instrumented_solver"}
+    exec(compile(source, filename, "exec"), namespace)
+    # The generated signature is checked against production for each case.
+    return cast("StudySolver", namespace[outer.name]), source
 
 
 def require_positive_encounters(n: int) -> None:

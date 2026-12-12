@@ -38,7 +38,10 @@ bound for every supported input.
 directional calculation disabled. It has independent calibration and
 validation seeds. Its threshold probes include each candidate guard, and its
 report counts completed production-parity checks. Neither audit changes the
-production numerical guard.
+production numerical guard. The scalar audit saves both the instrumented
+solver and its input adapter in `instrumented_solver.py`. With the matching
+package on the Python path, its `traced_turn_solver` accepts the same knot
+inputs as the production adapter, plus `study_trace` and `study_guard`.
 
 To run that separate scalar calibration and held-out validation:
 
@@ -61,7 +64,9 @@ numerical libraries. Compilation, input preparation and interprocess
 communication are outside the timed regions. It reports the core called
 from Python and from a compiled wrapper, plus the heading interface with and
 without constructing its motion objects. A separate measurement calls the
-core with the interface's enclosing intervals and inflated threshold.
+initial enclosure check with the threshold already inflated. For prepared
+turns the timed call includes forming the common speed intervals. Archived
+versions that use the knot solver receive precomputed intervals.
 
 ## Comparing the scalar library and the current package
 

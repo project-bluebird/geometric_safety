@@ -37,15 +37,17 @@ class CallCounter:
         return self.target(*args, **kwargs)
 
 
-def counted_python_function(dispatcher: object, dependency: str) -> tuple[FunctionType, CallCounter]:
-    """Count direct calls to a named global dependency in a private Python copy.
+def counted_turn_solver(adapter: Callable[..., tuple[bool, float, float]]) -> tuple[FunctionType, CallCounter]:
+    """Count fixed-time samples in a private copy of the prepared solver.
 
-    Other dependencies remain unchanged, including compiled helpers. This measures
-    Python control flow, which can differ from compiled flow at rounding boundaries.
+    The adapter still converts the legacy inputs. Sample geometry and all
+    other numerical helpers use their production dispatchers.
     """
-    original = python_function(dispatcher)
-    target = original.__globals__[dependency]
+    original = python_function(adapter)
+    solver = python_function(original.__globals__["_solve_turns"])
+    target = solver.__globals__["_sample_relative_hull_at_time"]
     if not callable(target):
-        raise TypeError(f"Cannot count non-callable dependency {dependency}")
+        raise TypeError("Cannot count a non-callable sampling function")
     counter = CallCounter(target)
-    return copy_python_function(original, {dependency: counter}), counter
+    counted = copy_python_function(solver, {"_sample_relative_hull_at_time": counter})
+    return copy_python_function(original, {"_solve_turns": counted}), counter

@@ -17,6 +17,7 @@ from typing import Any, TypedDict
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._motion import motion_from_knots, prepare_turn
 from geometric_safety.util import DEG_TO_RAD, KT_TO_MPS, shortest_turn_parameters
 from paper.evaluation import Encounter
 
@@ -126,21 +127,17 @@ def deviation_envelope_m(encounter: Encounter, bounds: PerturbationBounds, t_s: 
     return float(
         ra._deviation_envelope_m(
             t_s=t_s,
-            eta_const_m=params["eta_const_m"],
-            eta_rate_mps=params["eta_rate_mps"],
-            a_heading0_deg=encounter.a_heading0_deg,
-            a_target_heading_deg=encounter.a_target_heading_deg,
-            a_turn_rate_deg_sec=encounter.a_turn_rate_deg_sec,
-            a_min_speed_mps=max(encounter.a_speed_kt - encounter.speed_diff_kt, 0.0) * KT_TO_MPS,
-            a_max_speed_mps=(encounter.a_speed_kt + encounter.speed_diff_kt) * KT_TO_MPS,
-            b_heading0_deg=encounter.b_heading0_deg,
-            b_target_heading_deg=encounter.b_target_heading_deg,
-            b_turn_rate_deg_sec=encounter.b_turn_rate_deg_sec,
-            b_min_speed_mps=max(encounter.b_speed_kt - encounter.speed_diff_kt, 0.0) * KT_TO_MPS,
-            b_max_speed_mps=(encounter.b_speed_kt + encounter.speed_diff_kt) * KT_TO_MPS,
-            turn_speed_schedule_uncertainty_kt=params["turn_speed_schedule_uncertainty_kt"],
-            turn_delay_max_s=params["turn_delay_max_s"],
-            turn_rate_error_max=params["turn_rate_error_max"],
+            a=motion_from_knots(
+                prepare_turn(encounter.a_heading0_deg, encounter.a_target_heading_deg, encounter.a_turn_rate_deg_sec),
+                encounter.a_speed_kt,
+                encounter.speed_diff_kt,
+            ),
+            b=motion_from_knots(
+                prepare_turn(encounter.b_heading0_deg, encounter.b_target_heading_deg, encounter.b_turn_rate_deg_sec),
+                encounter.b_speed_kt,
+                encounter.speed_diff_kt,
+            ),
+            bounds=ra._prepare_deviation_bounds(**params),
         )
     )
 
