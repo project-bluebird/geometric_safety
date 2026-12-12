@@ -17,13 +17,13 @@ This revision supports Python 3.13. The project's supported Python range in `pyp
 requires-python = ">=3.13,<3.14"
 ```
 
-In an existing uv project, add a checkout containing the interface documented here. For example, if this repository is in the adjacent directory:
+In a Python 3.13 project, install the library from GitHub with uv:
 
 ```bash
-uv add ../geometric_safety
+uv add git+https://github.com/project-bluebird/geometric_safety.git
 ```
 
-The geometry code has no dependency on an aircraft simulator or controller. For development in a checkout of this repository, use `uv sync --locked`.
+Keep `uv.lock` with your project to record the exact revision. To use a local checkout instead, run `uv add ../geometric_safety` from the adjacent project. To run the examples in this repository, run `uv sync --locked` at its root.
 
 ## Check a heading instruction
 
@@ -71,6 +71,8 @@ Pair passes the lateral separation check.
 ```
 
 Both positions must refer to the same starting time. Latitude and longitude are in degrees, with east-positive longitude. The library converts them to one local east/north frame centred on A and handles the relative-position sign. Headings are degrees clockwise from north, turn rate is a nonnegative magnitude in degrees per second, and speed is in metres per second. The check covers the whole interval from zero to `horizon_s`, including the turn itself.
+
+The heading and speed together describe a horizontal velocity. For motion over the ground, use track and ground speed if the track follows the prescribed turn. If you use aircraft heading and true airspeed, account for [differential wind](docs/motion-models.md#deviation-bounds) and any other departures from the model.
 
 This conversion uses a local planar approximation. It handles the date line, but does not calculate geodesic separation or bound projection error. Both heading descriptions are treated as directions in the common plane. See [coordinate frames](docs/motion-models.md#coordinate-frames) for the model and input limits.
 

@@ -64,6 +64,14 @@ class TestVerticalOverlapResolution:
         assert vertical_bands_are_resolved(100.0, 100.0, 120.0, 120.0)
         assert time_to_vertical_overlap_resolution(100.0, 100.0, 120.0, 120.0) == pytest.approx(0.0)
 
+    def test_nested_bands_report_displacement_to_contact(self) -> None:
+        assert vertical_band_gap_fl(100.0, 140.0, 110.0, 120.0, rounded=0) == -20.0
+        assert vertical_band_gap_fl(100.0, 140.0, 90.0, 100.0, rounded=0) == 0.0
+
+    def test_vertical_grid_index_must_be_representable(self) -> None:
+        with pytest.raises(ValueError, match="grid index"):
+            time_to_vertical_overlap_resolution(1e20, 1e20, 1e20, 1e20, rounded=10)
+
     def test_rounded_band_gap_tracks_remaining_vertical_band_over_time(self) -> None:
         assert vertical_band_gap_fl(100.0, 100.0, 100.0, 120.0, t_s=0.0) == pytest.approx(0.0)
         assert vertical_band_gap_fl(100.0, 100.0, 100.0, 120.0, t_s=30.0) == pytest.approx(0.0)

@@ -11,9 +11,9 @@ import numpy as np
 from geometric_safety.heading import (
     HeadingAssuranceResult,
     HeadingMotion,
+    _certify_heading_separation,
     _require_nonnegative_finite,
-    _validate_heading_query,
-    certify_heading_separation,
+    _validated_heading_query,
 )
 from geometric_safety.relevant_aircraft import (
     TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT,
@@ -104,7 +104,7 @@ def certify_heading_separation_with_vertical(
     Speed-profile refinement uses the shortened lateral horizon and the same
     declared error allowances.
     """
-    _validate_heading_query(
+    threshold, horizon, position_error, velocity_error = _validated_heading_query(
         relative_position_m,
         separation_threshold_m,
         horizon_s,
@@ -129,12 +129,12 @@ def certify_heading_separation_with_vertical(
         raise ValueError("vertical_rounding_fl must be a nonnegative integer")
 
     resolution_s = _conservative_vertical_resolution_time_s(
-        a_current_fl,
-        a_selected_fl,
-        b_current_fl,
-        b_selected_fl,
-        minimum_vertical_rate_fpm,
-        required_vertical_gap_fl,
+        float(a_current_fl),
+        float(a_selected_fl),
+        float(b_current_fl),
+        float(b_selected_fl),
+        float(minimum_vertical_rate_fpm),
+        float(required_vertical_gap_fl),
         int(vertical_rounding_fl),
     )
     if resolution_s == 0.0:
@@ -147,21 +147,15 @@ def certify_heading_separation_with_vertical(
         )
     lateral_horizon_s = float(
         _combined_projection_horizon_s(
-            horizon_s, VERTICAL_OVERLAP_NEVER_RESOLVES_S if resolution_s is None else resolution_s
+            horizon, VERTICAL_OVERLAP_NEVER_RESOLVES_S if resolution_s is None else resolution_s
         )
     )
-    lateral_result = certify_heading_separation(
-        relative_position_m,
-        a,
-        b,
-        separation_threshold_m=separation_threshold_m,
-        horizon_s=lateral_horizon_s,
-        relative_position_error_m=relative_position_error_m,
-        relative_velocity_error_mps=relative_velocity_error_mps,
+    lateral_result = _certify_heading_separation(
+        relative_position_m, a, b, threshold, lateral_horizon_s, position_error, velocity_error
     )
     if lateral_result.status != "certified_safe":
         reason = f"required lateral check: {lateral_result.reason}"
-    elif lateral_horizon_s < horizon_s:
+    elif lateral_horizon_s < horizon:
         reason = "lateral separation certified until the altitude bands separate"
     else:
         reason = "lateral separation certified throughout the requested horizon"
@@ -407,7 +401,8 @@ def catch_up_projection_interval_with_turns_and_vertical(
         If True, use the tighter interval-local Lipschitz bound in the turn-aware
         lateral solver. If False, use its simpler global bound.
     turn_speed_schedule_uncertainty_kt : float, optional
-        Optional robustness assumption passed through to the turn-aware lateral solver.
+        Maximum deviation in knots during the turn from the constant speed
+        maintained afterwards. Both speeds must stay within the declared bounds.
 
     Returns
     -------

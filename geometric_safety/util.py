@@ -46,6 +46,14 @@ def clip_value(x: float, min_val: float, max_val: float) -> float:
 # ---------------------------------------------------------------------------
 
 
+@numba.njit(cache=True, fastmath=False)
+def speed_bounds_mps(speed_kt: float, speed_diff_kt: float) -> tuple[float, float]:
+    """Convert a symmetric knot allowance, forming both endpoints in binary64."""
+    speed = np.float64(speed_kt)
+    width = np.float64(speed_diff_kt)
+    return max(speed - width, 0.0) * KT_TO_MPS, (speed + width) * KT_TO_MPS
+
+
 @numba.njit(cache=True, fastmath=True)
 def heading_to_unit_vector(heading_deg: float) -> np.ndarray:
     """
@@ -110,7 +118,7 @@ def latlon_to_local_xy(lat: float, lon: float, ref_lat: float, ref_lon: float) -
     """
     if not math.isfinite(lat) or not math.isfinite(ref_lat):
         return np.full(2, np.nan)
-    d_lat = (lat - ref_lat) * DEG_TO_RAD
+    d_lat = (np.float64(lat) - np.float64(ref_lat)) * DEG_TO_RAD
     longitude_difference = heading_diff(ref_lon, lon)
     d_lon = longitude_difference * DEG_TO_RAD
     ref_lat_rad = ref_lat * DEG_TO_RAD
@@ -179,8 +187,8 @@ def shortest_turn_parameters(
         return 0.0, 0.0, 0.0
     if turn_rate_deg_sec == 0.0:
         raise ValueError("A changed target heading requires a nonzero turn rate")
-    signed_rate_deg_sec = math.copysign(abs(turn_rate_deg_sec), angle_deg)
-    return angle_deg, signed_rate_deg_sec, abs(angle_deg) / abs(turn_rate_deg_sec)
+    rate = abs(np.float64(turn_rate_deg_sec))
+    return angle_deg, math.copysign(rate, angle_deg), abs(angle_deg) / rate
 
 
 # ---------------------------------------------------------------------------

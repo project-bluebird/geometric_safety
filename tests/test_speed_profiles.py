@@ -191,6 +191,23 @@ def test_profile_refinement_does_not_drop_additional_error_allowances(error: str
     assert result.profile_bound_interval_s is None
 
 
+@pytest.mark.parametrize("error", [128.0, np.uint8(128)])
+def test_velocity_allowance_survives_refinement_with_integer_horizon(error: float) -> None:
+    a, b = _overtaking()
+    # The same pair is certified by refinement without a velocity error.
+    # A uint8 product of 128 * 180 would lose the entire allowance.
+    result = certify_heading_separation(
+        (-11112.0, -3704.0),
+        a,
+        b,
+        separation_threshold_m=9260.0,
+        horizon_s=180,
+        relative_velocity_error_mps=error,
+    )
+    assert result.status == "unresolved"
+    assert result.inflation_m >= 128.0 * 180.0
+
+
 def test_exact_straight_acceptance_is_preserved_below_profile_margin() -> None:
     moving = replace(_stationary(), heading0_deg=90.0, target_heading_deg=90.0, speed_min_mps=1.0, speed_max_mps=1.0)
     result = certify_heading_separation(

@@ -93,17 +93,24 @@ class HeadingMotion:
     heading_deviation_max_deg: float = 0.0
 
     def __post_init__(self) -> None:
-        for name in ("heading0_deg", "target_heading_deg"):
-            if not math.isfinite(getattr(self, name)):
-                raise ValueError(f"{name} must be finite")
+        # NumPy scalars can otherwise select integer or single-precision
+        # arithmetic when forming speed intervals and displacement bounds.
         for name in (
+            "heading0_deg",
+            "target_heading_deg",
             "turn_rate_deg_s",
             "speed_min_mps",
             "speed_max_mps",
             "turn_delay_s",
             "heading_deviation_max_deg",
         ):
-            _require_nonnegative_finite(name, getattr(self, name))
+            value = getattr(self, name)
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+            if name not in ("heading0_deg", "target_heading_deg") and value < 0.0:
+                raise ValueError(f"{name} must be nonnegative")
+            if type(value) is not float:
+                object.__setattr__(self, name, float(value))
         if self.speed_max_mps < self.speed_min_mps:
             raise ValueError("speed_max_mps must be at least speed_min_mps")
         if self.heading_deviation_max_deg > 180.0:
@@ -121,10 +128,11 @@ class HeadingAssuranceResult:
     straight_minimum comes from the straight hull projection. A sampled_minimum
     is the smallest sampled turn-hull distance, not a continuous-time minimum.
     An interval_bound is a lower bound over base_bound_interval_s and has no
-    base_closest_time_s. Otherwise base_closest_time_s is the model time for the
-    straight minimum or the sample time. These diagnostics describe the
-    surrogate constant-speed hull, not an executed profile or a minimum after
-    subtracting the envelope. Queries with no diagnostics have kind None.
+    base_closest_time_s. Otherwise base_closest_time_s is the time reconstructed
+    from the straight hull projection or the sample time. A numerical fallback
+    can replace the hull by an enclosing rectangle, whose closest point may
+    be unreachable. The base diagnostics describe the constant-speed hull
+    before applying the envelope. Queries with no diagnostics have kind None.
 
     When profile_min_distance_lower_bound_m is present, a separate speed-profile
     certificate established acceptance. This lower bound includes the declared
@@ -149,14 +157,14 @@ def _require_nonnegative_finite(name: str, value: float) -> None:
         raise ValueError(f"{name} must be finite and nonnegative")
 
 
-def _validate_heading_query(
+def _validated_heading_query(
     relative_position_m: tuple[float, float],
     separation_threshold_m: float,
     horizon_s: float,
     relative_position_error_m: float,
     relative_velocity_error_mps: float,
-) -> None:
-    """Validate query values before either a lateral or vertical acceptance."""
+) -> tuple[float, float, float, float]:
+    """Validate before either shortcut and use binary64 for all subsequent arithmetic."""
     if len(relative_position_m) != 2 or not all(math.isfinite(value) for value in relative_position_m):
         raise ValueError("relative_position_m must contain two finite coordinates")
     for name, value in (
@@ -166,6 +174,12 @@ def _validate_heading_query(
         ("relative_velocity_error_mps", relative_velocity_error_mps),
     ):
         _require_nonnegative_finite(name, value)
+    return (
+        float(separation_threshold_m),
+        float(horizon_s),
+        float(relative_position_error_m),
+        float(relative_velocity_error_mps),
+    )
 
 
 def _turn_angle_deg(motion: HeadingMotion) -> float:
@@ -181,18 +195,20 @@ def _unsupported_reason(motion: HeadingMotion) -> str | None:
         return "only a prescribed fixed-rate heading law is supported"
     if motion.turn_delay_s != 0.0:
         return "heading-response delay is unsupported"
-    if _turn_angle_deg(motion) != 0.0 and motion.turn_rate_deg_s == 0.0:
+    if motion.turn_rate_deg_s == 0.0 and _turn_angle_deg(motion) != 0.0:
         return "a changed heading with zero turn rate is unsupported"
     return None
 
 
 def _mean_speed_envelope_m(motion: HeadingMotion, horizon_s: float) -> float:
     """Horizon maximum of the mean-speed position envelope, stable near zero."""
+    rho = motion.speed_max_mps - motion.speed_min_mps
+    if rho == 0.0 or horizon_s == 0.0 or motion.heading0_deg == motion.target_heading_deg:
+        return 0.0
     angle_deg, signed_rate_deg_s, turn_duration_s = shortest_turn_parameters(
         motion.heading0_deg, motion.target_heading_deg, motion.turn_rate_deg_s
     )
-    rho = motion.speed_max_mps - motion.speed_min_mps
-    if angle_deg == 0.0 or rho == 0.0 or horizon_s == 0.0:
+    if angle_deg == 0.0:
         return 0.0
     active_time = min(horizon_s, turn_duration_s)
     theta = abs(signed_rate_deg_s) * active_time * (math.pi / 180.0)
@@ -292,32 +308,50 @@ def certify_heading_separation(
     additive relative-velocity error is m/s. Common additive drift cancels in
     relative motion; otherwise the caller must supply a valid disturbance bound.
 
-    No vertical-resolution shortcut is applied. The first check certifies
-    the enlarged constant-speed hull against
-    the threshold plus the maximum deviation envelope. Straight motion retains
-    exact-real bounded-speed geometry. Turning uses a conservative enclosure and
-    the kernel's continuous-time sufficient test. A failed test or geometry
-    outside the kernel's numerical domain is unresolved. The domain ensures
-    resolution of the empirical guard, not a proved floating-point error bound.
+    Straight flight needs only a single hull projection. For turns, the
+    first check compares a constant-speed enclosure with the threshold plus
+    the maximum deviation envelope. If that check is inconclusive, the solver
+    can test the speed profiles directly. This second check includes all
+    declared errors and requires 25 m of additional clearance, matching the
+    exclusion band used in its numerical validation.
 
-    A valid unresolved result receives an additional directional speed-profile
-    check. The refinement includes all declared errors and requires 25 m of extra
-    clearance, matching its independent numerical validation's exclusion band.
-    Its separate profile diagnostics identify acceptance by this second check.
+    Only certified_safe permits excluding the pair. Motion outside the
+    prescribed class returns unsupported. If the solver cannot certify
+    separation, including when the geometry exceeds its numerical range,
+    it returns unresolved. The floating-point guard is empirical. For a combined
+    lateral and vertical check, use certify_heading_separation_with_vertical.
     """
-    _validate_heading_query(
+    threshold, horizon, position_error, velocity_error = _validated_heading_query(
         relative_position_m,
         separation_threshold_m,
         horizon_s,
         relative_position_error_m,
         relative_velocity_error_mps,
     )
+    return _certify_heading_separation(relative_position_m, a, b, threshold, horizon, position_error, velocity_error)
+
+
+def _certify_heading_separation(
+    relative_position_m: tuple[float, float],
+    a: HeadingMotion,
+    b: HeadingMotion,
+    separation_threshold_m: float,
+    horizon_s: float,
+    relative_position_error_m: float,
+    relative_velocity_error_mps: float,
+) -> HeadingAssuranceResult:
+    """Evaluate a validated lateral query over the required horizon."""
     for label, motion in (("a", a), ("b", b)):
         reason = _unsupported_reason(motion)
         if reason is not None:
             return HeadingAssuranceResult("unsupported", f"{label}: {reason}", 0.0)
-        if _turn_angle_deg(motion) != 0.0 and motion.turn_rate_deg_s * (math.pi / 180.0) == 0.0:
-            return HeadingAssuranceResult("unresolved", f"{label}: angular rate is below numerical range", 0.0)
+
+    a_turns = _turn_angle_deg(a) != 0.0
+    b_turns = _turn_angle_deg(b) != 0.0
+    if a_turns and math.radians(a.turn_rate_deg_s) == 0.0:
+        return HeadingAssuranceResult("unresolved", "a: angular rate is below numerical range", 0.0)
+    if b_turns and math.radians(b.turn_rate_deg_s) == 0.0:
+        return HeadingAssuranceResult("unresolved", "b: angular rate is below numerical range", 0.0)
 
     inflation = _inflation_m(a, b, horizon_s, relative_position_error_m, relative_velocity_error_mps)
     threshold = separation_threshold_m + inflation
@@ -337,7 +371,7 @@ def certify_heading_separation(
     bound_interval: tuple[float, float] | None = None
     base_closest_time: float | None = None
     stationary_geometry = horizon_s == 0.0 or a.speed_max_mps == b.speed_max_mps == 0.0
-    straight_geometry = stationary_geometry or (_turn_angle_deg(a) == 0.0 and _turn_angle_deg(b) == 0.0)
+    straight_geometry = stationary_geometry or not (a_turns or b_turns)
     if straight_geometry:
         safe, distance, closest_time = _straight_query(relative_position, a, b, threshold, horizon_s)
         base_closest_time = float(closest_time)

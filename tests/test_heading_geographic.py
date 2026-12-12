@@ -4,6 +4,7 @@ from dataclasses import replace
 import math
 from typing import Literal, TypedDict
 
+import numpy as np
 import pytest
 
 from geometric_safety import (
@@ -281,10 +282,11 @@ def test_invalid_coordinates_raise_even_with_separated_altitude_bands(
             certify_heading_separation_from_latlon(a, b, **coordinates, **_lateral())
 
 
-@pytest.mark.parametrize("b_lon", [-180.0, 180.0])
+@pytest.mark.parametrize(("a_lon", "b_lon"), [(0.0, -180.0), (0.0, 180.0), (np.int8(-90), np.int8(90))])
 @pytest.mark.parametrize("combined", [False, True])
-def test_half_world_longitude_differences_are_rejected(b_lon: float, combined: bool) -> None:
+def test_half_world_longitude_differences_are_rejected(a_lon: float, b_lon: float, combined: bool) -> None:
     coordinates = _coordinates()
+    coordinates["a_lon"] = a_lon
     coordinates["b_lon"] = b_lon
     if combined:
         with pytest.raises(ValueError, match="180 degrees apart"):

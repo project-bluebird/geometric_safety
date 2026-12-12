@@ -3,6 +3,7 @@
 import math
 
 import numba
+import numpy as np
 import pytest
 
 from geometric_safety.util import shortest_turn_parameters
@@ -19,6 +20,8 @@ def _fastmath_parameters(initial: float, target: float, rate: float) -> tuple[fl
         (0.0, 360.0, 0.0, (0.0, 0.0, 0.0)),
         (30.0, 30.0, 3.0, (0.0, 0.0, 0.0)),
         (0.0, 90.0, -3.0, (90.0, 3.0, 30.0)),
+        (0.0, 90.0, np.int8(-128), (90.0, 128.0, 90.0 / 128.0)),
+        (0.0, 90.0, np.int64(-(2**63)), (90.0, float(2**63), 90.0 / 2**63)),
         (90.0, 0.0, 3.0, (-90.0, -3.0, 30.0)),
         (350.0, 10.0, 2.0, (20.0, 2.0, 10.0)),
         (0.0, 180.0, 3.0, (-180.0, -3.0, 60.0)),

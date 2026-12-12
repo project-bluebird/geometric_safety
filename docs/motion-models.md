@@ -153,10 +153,12 @@ constant-speed hull before accounting for the deviation envelope.
 
 | `diagnostic_kind` | `base_min_distance_m` | Time information |
 | --- | --- | --- |
-| `straight_minimum` | Minimum from the straight-heading hull projection | `base_closest_time_s` identifies a model time attaining the minimum. |
+| `straight_minimum` | Minimum distance to the computed straight-flight hull | `base_closest_time_s` is the time reconstructed from that projection. |
 | `sampled_minimum` | Smallest sampled turn-hull distance | `base_closest_time_s` is the sample time. |
 | `interval_bound` | Lower bound on hull distance over an interval | `base_bound_interval_s` gives the endpoints; `base_closest_time_s` is `None`. |
 | `None` | Unavailable | No distance/time diagnostics are supplied. |
+
+For straight flight the hull normally represents exactly the reachable displacements. If the [numerical fallback](#numerical-limits) replaces it with an enclosing rectangle, the closest point may be unreachable. The reported distance and time then describe the enclosure.
 
 A sampled minimum is not a continuous-time lower bound. Subtracting
 `inflation_m` from it does not produce an executed-motion safety margin.
@@ -204,6 +206,8 @@ headings. Its exact-real geometry also covers measurable speed variation
 within the declared intervals, since each accumulated displacement depends
 only on the mean speed over that interval.
 
+If you supply `velocity_hull`, the solver uses it directly. Despite its name, this array contains **relative displacements in metres**, including zero. Recompute it with `compute_relative_velocity_hull` whenever either heading, either speed interval or the horizon changes. The solver cannot detect a hull left over from a different query. A `rel_pos_override` replaces the geographic positions with A minus B in metres, east first and north second.
+
 `catch_up_projection_interval_with_turns` assumes constant speed over the
 horizon unless one of its specific deviation envelopes is supplied. It uses
 exact fixed-time reachable hulls and sufficient continuous-time interval
@@ -211,10 +215,7 @@ checks. A scalar distance bound handles easy intervals, and projected-motion
 bounds along separating directions can certify additional intervals before
 subdivision.
 
-The optional `turn_speed_schedule_uncertainty_kt` covers its stated in-turn
-deviation model. It should not be used to infer coverage of arbitrary speed
-changes through the straight continuation. Use `certify_heading_separation`
-for the full-horizon speed-profile contract.
+The optional `turn_speed_schedule_uncertainty_kt` limits the difference between each in-turn speed and the constant speed flown after the turn. Both must lie in the declared speed interval. For example, with a nominal speed of 250 kt, a range of 220–280 kt and a 10 kt allowance, an aircraft that maintains 270 kt after the turn may fly at 260–280 kt during it. Use `certify_heading_separation` when speed may vary throughout the horizon.
 
 ## Vertical filtering
 
@@ -251,6 +252,7 @@ calculated resolution time.
 Band edges are rounded towards one another to multiples of 10 flight levels
 by default. Pass `rounded=0` to the standalone helper, or
 `vertical_rounding_fl=0` to a combined function, to disable that rounding.
+The standalone and legacy checks raise `ValueError` if the magnitude of an edge's grid index exceeds `2**52`. The combined heading check falls back to the full lateral horizon for levels or grid sizes outside its supported range.
 The standalone helpers and existing combined functions apply a tolerance of
 `1e-9` flight levels to each compared edge at a grid boundary. An edge within
 that tolerance can be treated as lying on the boundary. This can enlarge the

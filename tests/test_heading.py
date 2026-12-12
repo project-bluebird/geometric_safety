@@ -430,3 +430,51 @@ def test_unrepresentable_angular_rate_is_unresolved() -> None:
     )
     assert result.status == "unresolved"
     assert "angular rate" in result.reason
+
+
+def test_unsupported_motion_takes_priority_over_numerical_range_in_either_order() -> None:
+    tiny = _motion(turn_rate_deg_s=math.ulp(0.0))
+    directed = _motion(turn_direction="right")
+    for a, b in ((tiny, directed), (directed, tiny)):
+        result = certify_heading_separation((10000.0, 0.0), a, b, separation_threshold_m=9260.0, horizon_s=60.0)
+        assert result.status == "unsupported"
+        assert "directed" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("distance", "position_error", "velocity_error"),
+    [
+        (9400.0, 0.0, np.uint8(2)),
+        (9260.0998, np.float32(0.1), 0.0),
+        (9260.0998, 0.0, np.float32(0.1 / 128)),
+    ],
+)
+def test_numpy_allowances_cannot_shrink_the_required_distance(
+    distance: float, position_error: float, velocity_error: float
+) -> None:
+    motion = _motion(target_heading_deg=0.0, speed_min_mps=150.0, speed_max_mps=150.0)
+    allowance = float(position_error) + 128 * float(velocity_error)
+    assert distance - allowance < 9260.0
+    result = certify_heading_separation(
+        (distance, 0.0),
+        motion,
+        motion,
+        separation_threshold_m=9260.0,
+        horizon_s=128,
+        relative_position_error_m=position_error,
+        relative_velocity_error_mps=velocity_error,
+    )
+    assert result.status == "unresolved"
+    assert result.inflation_m == allowance
+    assert type(result.inflation_m) is float
+
+
+@pytest.mark.parametrize("speed", [np.uint8(150), np.int16(150), np.float32(150)])
+def test_motion_arithmetic_uses_full_precision_before_applying_heading_error(speed: float) -> None:
+    # A 60 degree heading deviation has a unit chord, so the displacement
+    # allowance equals the distance flown. A and B otherwise move together.
+    a = _motion(target_heading_deg=0.0, speed_min_mps=speed, speed_max_mps=speed, heading_deviation_max_deg=60.0)
+    b = replace(a, heading_deviation_max_deg=0.0)
+    result = certify_heading_separation((20000.0, 0.0), a, b, separation_threshold_m=9260.0, horizon_s=240)
+    assert result.status == "unresolved"
+    assert result.inflation_m == pytest.approx(36000.0)

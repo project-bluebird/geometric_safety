@@ -19,10 +19,11 @@ def _relative_position_from_latlon(a_lat: float, a_lon: float, b_lat: float, b_l
         if not math.isfinite(longitude) or not -180.0 <= longitude <= 180.0:
             raise ValueError(f"{name} must be finite and between -180 and 180 degrees")
 
+    a_lon, b_lon = float(a_lon), float(b_lon)
     if abs(b_lon - a_lon) == 180.0:
         raise ValueError("positions 180 degrees apart in longitude have no unique local longitude difference")
 
-    b_from_a = latlon_to_local_xy(lat=b_lat, lon=b_lon, ref_lat=a_lat, ref_lon=a_lon)
+    b_from_a = latlon_to_local_xy(lat=float(b_lat), lon=b_lon, ref_lat=float(a_lat), ref_lon=a_lon)
     return -float(b_from_a[0]), -float(b_from_a[1])
 
 

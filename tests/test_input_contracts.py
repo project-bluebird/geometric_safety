@@ -120,6 +120,47 @@ def test_integer_envelope_matches_float_on_exported_turn_api() -> None:
     assert _legacy("turning", turn_speed_schedule_uncertainty_kt=10) == expected
 
 
+def test_single_precision_speed_endpoints_include_the_upper_speed() -> None:
+    # This width disappears if added at single precision. Over 600 seconds
+    # the fastest permitted aircraft closes another 3 mm, crossing the limit.
+    distance_m = 9260.002 + 300.0 * KT_TO_MPS * 600.0
+    width = np.float32(0.00001)
+    expected = distance_m - (300.0 + float(width)) * KT_TO_MPS * 600.0
+    assert expected < 9260.0
+    safe, distance, time = _legacy(
+        "straight",
+        a_lat=0.0,
+        b_lat=math.degrees(distance_m / EARTH_RADIUS_IN_METERS),
+        a_heading=0.0,
+        b_heading=0.0,
+        a_speed_kt=np.float32(300.0),
+        b_speed_kt=0.0,
+        speed_diff_kt=width,
+        separation_threshold_m=9260.0,
+        projection_time_s=600.0,
+    )
+    assert not safe
+    assert distance == pytest.approx(expected, abs=1e-7)
+    assert time == 600.0
+
+
+def test_large_grid_cannot_create_vertical_separation_between_stationary_levels() -> None:
+    grid = 2**62 + 1
+    assert vertical_band_gap_fl(-1.0, -1.0, 1.0, 1.0, rounded=grid) == 0.0
+    assert time_to_vertical_overlap_resolution(-1.0, -1.0, 1.0, 1.0, rounded=grid) == -1.0
+    result = _legacy(
+        "turning_vertical",
+        b_lat=51.0,
+        a_current_fl=-1.0,
+        a_selected_fl=-1.0,
+        b_current_fl=1.0,
+        b_selected_fl=1.0,
+        vertical_rounding_fl=grid,
+    )
+    assert not result[0]
+    assert result[3] == -1.0
+
+
 def test_vertical_shortcut_still_validates_turn_declarations() -> None:
     with pytest.raises(ValueError, match="finite"):
         _legacy("turning_vertical", b_current_fl=350.0, b_selected_fl=350.0, a_heading0_deg=math.nan)
