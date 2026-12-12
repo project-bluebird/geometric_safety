@@ -7,13 +7,13 @@ import sys
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety._instrumentation import python_function
+from paper.instrumentation import python_function
 from scripts.benchmark_relevant_aircraft import (
     build_isolated_scenarios,
     count_fixed_time_evals,
-    local_xy_to_latlon,
     run_turn_aware,
 )
+from scripts.demo_utils import local_xy_to_latlon
 
 
 @pytest.mark.parametrize(
@@ -60,11 +60,10 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
     assert after == before
 
 
-def test_benchmark_script_entrypoint(tmp_path: Path) -> None:
-    script = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_relevant_aircraft.py"
+def test_benchmark_module_entrypoint() -> None:
     result = subprocess.run(
-        [sys.executable, str(script), "--help"],
-        cwd=tmp_path,
+        [sys.executable, "-m", "scripts.benchmark_relevant_aircraft", "--help"],
+        cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,
         timeout=30,

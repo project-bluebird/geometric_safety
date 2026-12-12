@@ -1,7 +1,7 @@
 """Matplotlib drawing functions and standalone demo entrypoint.
 
-Run with ``uv run --locked python scripts/visualise.py heatmap`` or
-``uv run --locked python scripts/visualise.py turns``.
+Run with ``uv run --locked python -m scripts.visualise heatmap`` or
+``uv run --locked python -m scripts.visualise turns``.
 """
 
 from __future__ import annotations
@@ -12,17 +12,6 @@ from typing import TYPE_CHECKING, Any
 import numba
 import numpy as np
 
-from geometric_safety.demo_utils import (
-    TURN_DEMO_SCENARIOS,
-    corridor_polygon,
-    envelope_distance_curve,
-    heading_summary,
-    local_xy_to_latlon,
-    sample_trajectory_xy,
-    speed_bounds_mps,
-    speed_segment_at_time,
-    turn_duration_s,
-)
 from geometric_safety.relevant_aircraft import (
     _relative_position_hull_at_time,
     catch_up_projection_interval_with_turns,
@@ -36,6 +25,17 @@ from geometric_safety.util import (
     closest_point_on_convex_polygon,
     heading_to_unit_vector,
     latlon_to_local_xy,
+    speed_bounds_mps,
+)
+from scripts.demo_utils import (
+    TURN_DEMO_SCENARIOS,
+    corridor_polygon,
+    envelope_distance_curve,
+    heading_summary,
+    local_xy_to_latlon,
+    sample_trajectory_xy,
+    speed_segment_at_time,
+    turn_duration_s,
 )
 
 if TYPE_CHECKING:

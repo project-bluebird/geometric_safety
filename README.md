@@ -375,7 +375,7 @@ Then browse to <http://127.0.0.1:8000/>. Turn-aware presets include a single-tur
 For isolated lateral-solver timings:
 
 ```bash
-uv run --locked python scripts/benchmark_relevant_aircraft.py --random-cases 5000
+uv run --locked python -m scripts.benchmark_relevant_aircraft --random-cases 5000
 ```
 
 The `fixed_time_evals_py` column counts hull samples in the solver's Python control flow, with compiled geometry helpers. It can differ from the compiled path near floating-point decision boundaries. Decisions, diagnostics and timings come from the compiled solver.

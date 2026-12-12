@@ -6,8 +6,7 @@ Measures warm-path latency of `catch_up_projection_interval_with_turns` across a
 representative scenarios and a random mixed-turn sweep.
 
 Run with:
-    uv run --locked python scripts/benchmark_relevant_aircraft.py
-    uv run --locked python scripts/benchmark_relevant_aircraft.py --random-cases 5000
+    uv run --locked python -m scripts.benchmark_relevant_aircraft --random-cases 5000
 """
 
 from __future__ import annotations
@@ -22,8 +21,9 @@ import typing
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety._instrumentation import copy_python_function, counted_python_function
-from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, NMI_TO_M, RAD_TO_DEG
+from geometric_safety.util import NMI_TO_M
+from paper.instrumentation import copy_python_function, counted_python_function
+from scripts.demo_utils import local_xy_to_latlon
 
 
 @dataclass(frozen=True)
@@ -31,39 +31,11 @@ class Scenario:
     """One isolated lateral-solver benchmark case."""
 
     name: str
-    kwargs: TurnAwareKwargs
+    kwargs: ra.TurnInputs
     reps: int
 
 
-class TurnAwareKwargs(typing.TypedDict):
-    """Keyword arguments for `catch_up_projection_interval_with_turns`."""
-
-    a_lat: float
-    a_lon: float
-    a_heading0_deg: float
-    a_target_heading_deg: float
-    a_speed_kt: float
-    a_turn_rate_deg_sec: float
-    b_lat: float
-    b_lon: float
-    b_heading0_deg: float
-    b_target_heading_deg: float
-    b_speed_kt: float
-    b_turn_rate_deg_sec: float
-    separation_threshold_m: float
-    speed_diff_kt: float
-    projection_time_s: float
-
-
-def local_xy_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    """Convert a local east/north offset back into latitude/longitude."""
-    ref_lat_rad = ref_lat * DEG_TO_RAD
-    lat = ref_lat + (north_m / EARTH_RADIUS_IN_METERS) * RAD_TO_DEG
-    lon = ref_lon + (east_m / (EARTH_RADIUS_IN_METERS * math.cos(ref_lat_rad))) * RAD_TO_DEG
-    return lat, lon
-
-
-def run_turn_aware(kwargs: TurnAwareKwargs) -> tuple[bool, float, float]:
+def run_turn_aware(kwargs: ra.TurnInputs) -> tuple[bool, float, float]:
     """Call the compiled turn-aware lateral solver with typed kwargs."""
     return ra.catch_up_projection_interval_with_turns(**kwargs)
 
@@ -85,7 +57,7 @@ def benchmark_microseconds(
     return statistics.mean(samples_us), statistics.median(samples_us), max(samples_us)
 
 
-def count_fixed_time_evals(kwargs: TurnAwareKwargs) -> tuple[int, tuple[bool, float, float]]:
+def count_fixed_time_evals(kwargs: ra.TurnInputs) -> tuple[int, tuple[bool, float, float]]:
     """Count fixed-time samples in the local solver's Python control flow.
 
     Geometry helpers remain compiled. Counts may differ from the fully compiled
@@ -238,7 +210,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
         fixed_time_evals, _ = count_fixed_time_evals(scenario.kwargs)
         result = run_turn_aware(scenario.kwargs)
         mean_us, median_us, max_us = benchmark_microseconds(
-            typing.cast(typing.Callable[..., object], ra.catch_up_projection_interval_with_turns),
+            ra.catch_up_projection_interval_with_turns,
             scenario.kwargs,
             scenario.reps,
         )
@@ -284,7 +256,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
         if rng.random() < 0.35:
             b_turn = 0.0
 
-        kwargs = {
+        kwargs: ra.TurnInputs = {
             "a_lat": a_lat,
             "a_lon": a_lon,
             "a_heading0_deg": a_h0,
@@ -302,7 +274,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
             "projection_time_s": float(rng.choice(np.array([300.0, 600.0, 900.0, 1200.0]))),
         }
         start = time.perf_counter()
-        is_safe, *_ = run_turn_aware(typing.cast(TurnAwareKwargs, kwargs))
+        is_safe, *_ = run_turn_aware(kwargs)
         random_timings_us.append((time.perf_counter() - start) * 1e6)
         random_results["safe" if is_safe else "unsafe"] += 1
 

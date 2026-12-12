@@ -17,7 +17,6 @@ from geometric_safety import (
     catch_up_projection_interval_with_vertical,
     relevant_aircraft as ra,
 )
-from geometric_safety._instrumentation import python_function
 from geometric_safety.util import EARTH_RADIUS_IN_METERS, KT_TO_MPS, convex_hull, latlon_to_local_xy
 from geometric_safety.vertical import (
     level_at_time_fl,
@@ -25,6 +24,7 @@ from geometric_safety.vertical import (
     vertical_band_gap_fl,
     vertical_bands_are_resolved,
 )
+from paper.instrumentation import python_function
 
 type RealScalar = float | np.integer | np.floating
 type LegacyKind = Literal["straight", "turning", "straight_vertical", "turning_vertical"]

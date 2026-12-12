@@ -21,9 +21,9 @@ from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
 )
-from geometric_safety.demo_utils import heading_summary, turn_duration_s
 from geometric_safety.heading import PROFILE_REFINEMENT_MARGIN_M
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M
+from scripts.demo_utils import heading_summary, turn_duration_s
 
 
 @pytest.fixture
@@ -59,7 +59,10 @@ def test_visualiser_does_not_coerce_boolean_rounding(client: TestClient, endpoin
 def test_page_refreshes_changed_assets(tmp_path: Path, filename: str) -> None:
     # Use a complete app copy to change real served assets without altering the
     # source checkout or substituting application behaviour.
-    shutil.copytree(Path(__file__).resolve().parents[1] / "app", tmp_path / "app")
+    root = Path(__file__).resolve().parents[1]
+    shutil.copytree(root / "app", tmp_path / "app")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy2(root / "scripts/demo_utils.py", tmp_path / "scripts")
     script = textwrap.dedent("""
         from pathlib import Path
         import re

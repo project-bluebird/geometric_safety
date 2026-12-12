@@ -18,9 +18,9 @@ from numpy.typing import NDArray
 
 from examples import heading_filter, uncertainty_bounds, vertical_progress
 from geometric_safety import CombinedHeadingAssuranceResult, HeadingMotion
-from geometric_safety.demo_utils import sample_trajectory_xy
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M, heading_to_unit_vector, latlon_to_local_xy
 from geometric_safety.vertical import level_at_time_fl
+from scripts.demo_utils import sample_trajectory_xy
 
 BLUE = "#2563b4"
 AMBER = "#ad6b00"

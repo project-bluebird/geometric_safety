@@ -13,9 +13,9 @@ from pydantic import TypeAdapter
 import pytest
 
 from app.visualisation import DetailPayload, GridPayload, VisualParams
-from geometric_safety.demo_utils import local_xy_to_latlon
 from geometric_safety.heading import PROFILE_REFINEMENT_MARGIN_M
 from geometric_safety.util import NMI_TO_M
+from scripts.demo_utils import local_xy_to_latlon
 
 ROOT = Path(__file__).resolve().parents[2]
 DETAIL = TypeAdapter(DetailPayload)

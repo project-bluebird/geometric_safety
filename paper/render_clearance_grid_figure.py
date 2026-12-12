@@ -211,8 +211,8 @@ def load_grid_payload(library_root: Path, grid_density: int) -> GridPayload:
     if grid_density < 2:
         raise ValueError("At least two grid coordinates are required.")
     with prepended_sys_path(library_root):
-        from geometric_safety.demo_utils import TURN_DEMO_SCENARIOS
         from geometric_safety.relevant_aircraft import catch_up_projection_interval_with_turns
+        from scripts.demo_utils import TURN_DEMO_SCENARIOS
 
     scenario = next(item for item in TURN_DEMO_SCENARIOS if item.preset_id == "single_turn_dodge")
     b_lat, b_lon = scenario.b_latlon()

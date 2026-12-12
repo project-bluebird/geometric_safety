@@ -1,8 +1,4 @@
-"""Python-only call instrumentation for benchmarks and numerical studies.
-
-Copies use private global namespaces; production dispatchers are never replaced.
-The solver does not import this module.
-"""
+"""Measure Python control flow in a private namespace without replacing production dispatchers."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass

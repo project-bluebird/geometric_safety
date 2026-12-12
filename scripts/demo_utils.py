@@ -1,10 +1,4 @@
-"""Trajectory sampling and scenarios shared by the web and standalone visualisers.
-
-Everything in this module is auxiliary support for the interactive FastAPI
-visualiser and the standalone ``scripts/visualise.py`` demos.
-The core solver in ``geometric_safety.relevant_aircraft`` does not depend on
-any of these helpers.
-"""
+"""Trajectory sampling and scenarios shared by the web and standalone visualisers."""
 
 from __future__ import annotations
 
@@ -12,21 +6,24 @@ from dataclasses import dataclass
 import math
 
 import numpy as np
+from numpy.typing import NDArray
 
 from geometric_safety.relevant_aircraft import (
     _min_distance_to_relative_hull_at_time,
     _turn_displacement_basis,
 )
-from geometric_safety.util import (
-    DEG_TO_RAD,
-    EARTH_RADIUS_IN_METERS,
-    KT_TO_MPS,
-    RAD_TO_DEG,
-    shortest_turn_parameters,
-)
+from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, RAD_TO_DEG, shortest_turn_parameters
 
 DEMO_REF_LAT = 51.0
 DEMO_REF_LON = -1.0
+
+
+def local_xy_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
+    """Invert the local projection, keeping longitude unwrapped for checking map extents."""
+    ref_lat_rad = ref_lat * DEG_TO_RAD
+    lat = ref_lat + (north_m / EARTH_RADIUS_IN_METERS) * RAD_TO_DEG
+    lon = ref_lon + (east_m / (EARTH_RADIUS_IN_METERS * math.cos(ref_lat_rad))) * RAD_TO_DEG
+    return lat, lon
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,19 +138,6 @@ TURN_DEMO_SCENARIOS: tuple[TurnDemoScenario, ...] = (
 )
 
 
-def speed_bounds_mps(speed_kt: float, speed_diff_kt: float) -> tuple[float, float]:
-    """Return the symmetric min/max speed envelope for a nominal speed."""
-    return max(speed_kt - speed_diff_kt, 0.0) * KT_TO_MPS, (speed_kt + speed_diff_kt) * KT_TO_MPS
-
-
-def local_xy_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    """Approximate inverse of `latlon_to_local_xy` for demo scenario setup."""
-    ref_lat_rad = ref_lat * DEG_TO_RAD
-    lat = ref_lat + (north_m / EARTH_RADIUS_IN_METERS) * RAD_TO_DEG
-    lon = ref_lon + (east_m / (EARTH_RADIUS_IN_METERS * math.cos(ref_lat_rad))) * RAD_TO_DEG
-    return lat, lon
-
-
 def turn_duration_s(heading0_deg: float, target_heading_deg: float, turn_rate_deg_sec: float) -> float:
     """Return the deterministic duration of a commanded constant-rate turn."""
     return float(shortest_turn_parameters(heading0_deg, target_heading_deg, turn_rate_deg_sec)[2])
@@ -173,13 +157,13 @@ def heading_summary(
 
 
 def sample_trajectory_xy(
-    start_xy: np.ndarray,
+    start_xy: NDArray[np.float64],
     heading0_deg: float,
     target_heading_deg: float,
     speed_mps: float,
     turn_rate_deg_sec: float,
-    times_s: np.ndarray,
-) -> np.ndarray:
+    times_s: NDArray[np.float64],
+) -> NDArray[np.float64]:
     """Sample one exact turn-then-straight trajectory in local XY."""
     xy = np.empty((times_s.shape[0], 2), dtype=np.float64)
     for idx in range(times_s.shape[0]):
@@ -190,7 +174,7 @@ def sample_trajectory_xy(
 
 
 def speed_segment_at_time(
-    start_xy: np.ndarray,
+    start_xy: NDArray[np.float64],
     heading0_deg: float,
     target_heading_deg: float,
     turn_rate_deg_sec: float,
@@ -198,17 +182,17 @@ def speed_segment_at_time(
     min_speed_mps: float,
     max_speed_mps: float,
     t_s: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Return the min/nominal/max positions for one aircraft at time `t_s`."""
     basis = _turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, t_s)
-    pos_min = start_xy + min_speed_mps * basis  # pyright: ignore[reportOperatorIssue]
-    pos_nom = start_xy + nominal_speed_mps * basis  # pyright: ignore[reportOperatorIssue]
-    pos_max = start_xy + max_speed_mps * basis  # pyright: ignore[reportOperatorIssue]
+    pos_min = start_xy + min_speed_mps * basis
+    pos_nom = start_xy + nominal_speed_mps * basis
+    pos_max = start_xy + max_speed_mps * basis
     return pos_min, pos_nom, pos_max
 
 
 def envelope_distance_curve(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a_heading0_deg: float,
     a_target_heading_deg: float,
     a_turn_rate_deg_sec: float,
@@ -219,8 +203,8 @@ def envelope_distance_curve(
     b_turn_rate_deg_sec: float,
     b_min_speed_mps: float,
     b_max_speed_mps: float,
-    times_s: np.ndarray,
-) -> np.ndarray:
+    times_s: NDArray[np.float64],
+) -> NDArray[np.float64]:
     """Sample the exact fixed-time envelope distance `d(t)` over a time grid."""
     distances_m = np.empty(times_s.shape[0], dtype=np.float64)
     for idx in range(times_s.shape[0]):
@@ -241,6 +225,6 @@ def envelope_distance_curve(
     return distances_m
 
 
-def corridor_polygon(traj_min: np.ndarray, traj_max: np.ndarray) -> np.ndarray:
+def corridor_polygon(traj_min: NDArray[np.float64], traj_max: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return a closed polygon spanning the min/max speed trajectory corridor."""
     return np.vstack((traj_min, traj_max[::-1]))

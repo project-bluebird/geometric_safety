@@ -17,7 +17,7 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
-from geometric_safety._instrumentation import python_function as python_function
+from paper.instrumentation import python_function as python_function
 
 type FloatArray = NDArray[np.float64]
 type SolverResult = tuple[bool, float, float]

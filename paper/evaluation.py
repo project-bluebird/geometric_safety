@@ -13,8 +13,9 @@ import numba
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety._instrumentation import counted_python_function
-from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, KT_TO_MPS, NMI_TO_M, RAD_TO_DEG
+from geometric_safety.util import KT_TO_MPS, NMI_TO_M
+from paper.instrumentation import counted_python_function
+from scripts.demo_utils import local_xy_to_latlon
 
 DEFAULT_REF_LAT = 51.0
 DEFAULT_REF_LON = -1.0
@@ -146,14 +147,6 @@ class EvaluationConfig:
             runtimes_rounds=2,
             quick=True,
         )
-
-
-def local_xy_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    """Convert local east/north coordinates back to latitude/longitude."""
-    ref_lat_rad = ref_lat * DEG_TO_RAD
-    lat = ref_lat + (north_m / EARTH_RADIUS_IN_METERS) * RAD_TO_DEG
-    lon = ref_lon + (east_m / (EARTH_RADIUS_IN_METERS * math.cos(ref_lat_rad))) * RAD_TO_DEG
-    return lat, lon
 
 
 def encounter_to_turn_kwargs(encounter: Encounter, ref_lat: float, ref_lon: float) -> ra.TurnInputs:

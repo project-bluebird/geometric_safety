@@ -18,12 +18,6 @@ from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
 )
-from geometric_safety.demo_utils import (
-    TURN_DEMO_SCENARIOS,
-    local_xy_to_latlon,
-    sample_trajectory_xy,
-    speed_bounds_mps,
-)
 from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
     PROFILE_REFINEMENT_MARGIN_M,
@@ -32,8 +26,15 @@ from geometric_safety.heading import (
     _unsupported_reason,
 )
 from geometric_safety.relevant_aircraft import _relative_position_hull_at_time
-from geometric_safety.util import KT_TO_MPS, NMI_TO_M, closest_point_on_convex_polygon, shortest_turn_parameters
+from geometric_safety.util import (
+    KT_TO_MPS,
+    NMI_TO_M,
+    closest_point_on_convex_polygon,
+    shortest_turn_parameters,
+    speed_bounds_mps,
+)
 from geometric_safety.vertical import _time_to_selected_s, _vertical_band_at_time_fl, vertical_band_gap_fl
+from scripts.demo_utils import TURN_DEMO_SCENARIOS, local_xy_to_latlon, sample_trajectory_xy
 
 Status = Literal["certified_safe", "unresolved", "unsupported"]
 Point = tuple[float, float]
