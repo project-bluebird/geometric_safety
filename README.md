@@ -118,6 +118,8 @@ Check `result.status` explicitly. `if result:` only tests the result object and 
 
 `result.reason` explains the outcome. The solver first checks a constant-speed enclosure enlarged to cover the declared speed variation and errors; `result.inflation_m` reports that enlargement. If needed, it then checks the speed profiles directly and reports a separate `profile_min_distance_lower_bound_m` over the whole lateral horizon. The `base_` diagnostics describe the initial constant-speed enclosure. None of these fields gives an executed aircraft's closest-approach time or the time at which separation is first lost. See [diagnostics](docs/motion-models.md#diagnostics) before using those fields.
 
+For predictions at regular time steps, the [relevance mask example](examples/relevance_mask.py) shows how to skip only complete intervals covered by a separation check. Run it with `uv run python -m examples.relevance_mask`.
+
 ## Include vertical separation
 
 Use `certify_heading_separation_with_vertical_from_latlon` to include current and selected flight levels and a guaranteed minimum climb/descent rate. It determines when vertical separation suffices and checks lateral separation only until that time. If vertical separation cannot be established, it checks the full requested horizon.
