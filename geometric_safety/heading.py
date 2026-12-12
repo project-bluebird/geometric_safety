@@ -48,16 +48,10 @@ from geometric_safety.relevant_aircraft import (
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
     _catch_up_projection_interval_with_turns_local,
     _geometry_within_numerical_domain,
-    _speed_rectangle_corner_points,
+    _straight_displacement_hull,
     _straight_hull_projection_interval,
 )
-from geometric_safety.util import (
-    KT_TO_MPS,
-    heading_diff,
-    heading_to_unit_vector,
-    shortest_turn_parameters,
-    small_convex_hull,
-)
+from geometric_safety.util import KT_TO_MPS, heading_diff, shortest_turn_parameters
 
 # Matches the exclusion band used to validate the profile refinement.
 # It is additional required clearance, not a proved bound on rounding error.
@@ -275,19 +269,15 @@ def _straight_query(
     threshold_m: float,
     horizon_s: float,
 ) -> tuple[bool, float, float]:
-    # Unlike the turn kernel, this path retains independent, asymmetric intervals.
-    a_basis = heading_to_unit_vector(a.target_heading_deg) * horizon_s
-    b_basis = heading_to_unit_vector(b.target_heading_deg) * horizon_s
-    corners = _speed_rectangle_corner_points(
-        np.zeros(2),
-        a_basis,
+    hull = _straight_displacement_hull(
+        a.target_heading_deg,
         a.speed_min_mps,
         a.speed_max_mps,
-        b_basis,
+        b.target_heading_deg,
         b.speed_min_mps,
         b.speed_max_mps,
+        horizon_s,
     )
-    hull = small_convex_hull(np.vstack((corners, np.zeros((1, 2)))))
     return _straight_hull_projection_interval(relative_position, hull, threshold_m, horizon_s)
 
 

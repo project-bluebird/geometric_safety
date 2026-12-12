@@ -25,6 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from geometric_safety.relevant_aircraft import (
+    _heading_range_rad,
     _projected_heading_range,
     _projected_motion_lower_bound,
     _sample_relative_hull_at_time,
@@ -71,8 +72,7 @@ def projected_integral(p: Parameters, normal: NDArray[np.float64], left: float, 
 def projection_integrals(p: Parameters, normal: NDArray[np.float64], time: float) -> tuple[float, float]:
     active = min(time, p.duration)
     signed = projected_integral(p, normal, 0.0, active)
-    absolute = 0.0
-    previous = 0.0
+    previous = absolute = 0.0
     if active > 0.0 and p.omega != 0.0:
         offset = math.atan2(normal[0], normal[1]) + 0.5 * math.pi
         first, last = min(p.initial, p.initial + p.omega * active), max(p.initial, p.initial + p.omega * active)
@@ -86,7 +86,7 @@ def projection_integrals(p: Parameters, normal: NDArray[np.float64], time: float
             if 0.0 < crossing < active:
                 absolute += abs(projected_integral(p, normal, previous, crossing))
                 previous = crossing
-    absolute += abs(projected_integral(p, normal, previous, active))
+    absolute += abs(signed if previous == 0.0 else projected_integral(p, normal, previous, active))
     if time <= p.duration:
         return signed, absolute
     final = p.initial + p.omega * p.duration
@@ -110,17 +110,34 @@ def minimum_projection(
     )
 
 
+class HeadingInterval(NamedTuple):
+    left: float
+    right: float
+    angles_a: tuple[float, float]
+    angles_b: tuple[float, float]
+
+
+@numba.njit(cache=True, fastmath=False)
+def heading_interval(a: Parameters, b: Parameters, left: float, right: float) -> HeadingInterval:
+    return HeadingInterval(
+        left,
+        right,
+        _heading_range_rad(a.heading, a.target, a.rate, left, right),
+        _heading_range_rad(b.heading, b.target, b.rate, left, right),
+    )
+
+
 @numba.njit(cache=True, fastmath=False)
 def directional_interval(
-    position: NDArray[np.float64], a: Parameters, b: Parameters, normal: NDArray[np.float64], left: float, right: float
+    position: NDArray[np.float64], a: Parameters, b: Parameters, normal: NDArray[np.float64], interval: HeadingInterval
 ) -> float:
-    qa = minimum_projection(position, a, b, normal, left)
-    qb = minimum_projection(position, a, b, normal, right)
-    al, au = _projected_heading_range(a.heading, a.target, a.rate, normal, left, right)
-    bl, bu = _projected_heading_range(b.heading, b.target, b.rate, normal, left, right)
+    qa = minimum_projection(position, a, b, normal, interval.left)
+    qb = minimum_projection(position, a, b, normal, interval.right)
+    al, au = _projected_heading_range(interval.angles_a, normal)
+    bl, bu = _projected_heading_range(interval.angles_b, normal)
     lower = min(a.lower * al, a.upper * al) - max(b.lower * bu, b.upper * bu)
     upper = min(a.lower * au, a.upper * au) - max(b.lower * bl, b.upper * bl)
-    return _projected_motion_lower_bound(qa, qb, lower, upper, right - left)
+    return _projected_motion_lower_bound(qa, qb, lower, upper, interval.right - interval.left)
 
 
 @numba.njit(cache=True, fastmath=False)
@@ -134,6 +151,7 @@ def interval_certificate(
     required: float,
 ) -> float:
     best = -math.inf
+    interval = heading_interval(a, b, left, right)
     for time in (left, right, 0.5 * (left + right)):
         distance, _, closest = _sample_relative_hull_at_time(
             position, a.heading, a.target, a.rate, a.lower, a.upper, b.heading, b.target, b.rate, b.lower, b.upper, time
@@ -145,7 +163,7 @@ def interval_certificate(
         if length == 0.0:
             continue
         normal = closest / length
-        bound = directional_interval(position, a, b, normal, left, right)
+        bound = directional_interval(position, a, b, normal, interval)
         best = max(best, bound)
         if best >= required:
             return best
@@ -153,7 +171,7 @@ def interval_certificate(
     # straight continuation. Check both sides, including the preceding turn.
     for perpendicular in final_normals:
         for sign in (1.0, -1.0):
-            bound = directional_interval(position, a, b, sign * perpendicular, left, right)
+            bound = directional_interval(position, a, b, sign * perpendicular, interval)
             best = max(best, bound)
             if best >= required:
                 return best

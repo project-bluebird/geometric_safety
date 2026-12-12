@@ -14,10 +14,14 @@ from geometric_safety import relevant_aircraft as ra
 
 def test_projected_range_includes_interior_extrema_and_turn_completion() -> None:
     # Clockwise through east, ending at south, followed by straight motion.
-    assert ra._projected_heading_range(45.0, 180.0, 3.0, np.array([1.0, 0.0]), 0.0, 80.0) == pytest.approx((0, 1))
+    east = np.array([1.0, 0.0])
+    east_turn = ra._heading_range_rad(45.0, 180.0, 3.0, 0.0, 80.0)
+    assert ra._projected_heading_range(east_turn, east) == pytest.approx((0, 1))
     # Counterclockwise through west, including heading wrap.
-    assert ra._projected_heading_range(315.0, 180.0, -3.0, np.array([1.0, 0.0]), 0.0, 80.0) == pytest.approx((-1, 0))
-    assert ra._projected_heading_range(45.0, 180.0, 3.0, np.array([1.0, 0.0]), 50.0, 80.0) == pytest.approx((0, 0))
+    west_turn = ra._heading_range_rad(315.0, 180.0, -3.0, 0.0, 80.0)
+    assert ra._projected_heading_range(west_turn, east) == pytest.approx((-1, 0))
+    after_turn = ra._heading_range_rad(45.0, 180.0, 3.0, 50.0, 80.0)
+    assert ra._projected_heading_range(after_turn, east) == pytest.approx((0, 0))
 
 
 def test_projected_affine_envelope_minimum() -> None:
@@ -73,7 +77,7 @@ from paper.run_turn_numerics import cases
 from paper.validate_directional_production import interval_args
 inputs = list(cases(48, 2026092031))
 if sys.argv[1] == "helpers":
-    ra._projected_heading_range(45.0, 180.0, 3.0, np.array([1.0, 0.0]), 0.0, 80.0)
+    ra._projected_heading_range(ra._heading_range_rad(45.0, 180.0, 3.0, 0.0, 80.0), np.array([1.0, 0.0]))
     ra._projected_motion_lower_bound(10.0, 10.0, -2.0, 2.0, 4.0)
     arguments = (np.array([-10.0, 5.0]), 90.0, 90.0, 0.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, math.inf)
     for include_hull in (False, True):

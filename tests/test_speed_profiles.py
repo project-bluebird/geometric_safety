@@ -19,6 +19,7 @@ from geometric_safety._speed_profiles import (
     Parameters,
     certify_speed_profiles,
     directional_interval,
+    heading_interval,
     minimum_projection,
     prepare_motion,
     projection_integrals,
@@ -94,7 +95,7 @@ def test_projection_minimum_selects_each_aircrafts_speed_independently() -> None
         expected = 5000.0 + _integrate(a, lambda t: component(a, t, True), time)
         expected -= _integrate(b, lambda t: component(b, t, False), time)
         assert minimum_projection(position, pa, pb, normal, time) == pytest.approx(expected, abs=1e-6)
-    bound = directional_interval(position, pa, pb, normal, 20.0, 130.0)
+    bound = directional_interval(position, pa, pb, normal, heading_interval(pa, pb, 20.0, 130.0))
     for time in np.linspace(20.0, 130.0, 23):
         expected = 5000.0 + _integrate(a, lambda t: component(a, t, True), float(time))
         expected -= _integrate(b, lambda t: component(b, t, False), float(time))
@@ -105,7 +106,7 @@ def test_interval_bound_covers_projection_dip_between_safe_endpoints() -> None:
     a = replace(_stationary(), target_heading_deg=180.0, turn_rate_deg_s=90.0, speed_min_mps=1.0, speed_max_mps=1.0)
     pa, pb = _parameters(a), _parameters(_stationary())
     position = np.array([0.0, -100.0])
-    bound = directional_interval(position, pa, pb, np.array([0.0, -1.0]), 0.0, 2.0)
+    bound = directional_interval(position, pa, pb, np.array([0.0, -1.0]), heading_interval(pa, pb, 0.0, 2.0))
     assert bound <= 100.0 - 2.0 / math.pi
     # The position at 1 s is (-2/pi, -100+2/pi), inside the required radius.
     assert math.hypot(2.0 / math.pi, 100.0 - 2.0 / math.pi) < 99.5
@@ -254,7 +255,7 @@ def test_accepted_subinterval_cannot_hide_an_unchecked_collision_interval() -> N
     a, b = _parameters(moving), _parameters(_stationary())
     # The stack visits the separated second half before the first half, which
     # contains an attained collision at 25 s. Two cells exhaust the budget there.
-    assert directional_interval(position, a, b, np.array([1.0, 0.0]), 50.0, 100.0) >= 5.0
+    assert directional_interval(position, a, b, np.array([1.0, 0.0]), heading_interval(a, b, 50.0, 100.0)) >= 5.0
     accepted, bound, left, right = certify_speed_profiles(position, a, b, 100.0, 5.0, 3.0, 2)
     assert not accepted
     assert all(math.isnan(value) for value in (bound, left, right))

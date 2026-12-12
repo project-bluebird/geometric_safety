@@ -645,7 +645,7 @@ def _turn_displacement_basis(
     target_heading_deg: float,
     turn_rate_deg_sec: float,
     t_s: float,
-) -> np.ndarray:
+) -> NDArray[np.float64]:
     """
     Return the unit-speed displacement basis up to time `t_s`.
 
@@ -1063,15 +1063,14 @@ def _interval_distance_lower_bound(start_dist_m: float, end_dist_m: float, lipsc
 
 
 @numba.njit(cache=True, fastmath=False)
-def _projected_heading_range(
+def _heading_range_rad(
     heading0_deg: float,
     target_heading_deg: float,
     turn_rate_deg_sec: float,
-    normal: np.ndarray,
     left_s: float,
     right_s: float,
 ) -> tuple[float, float]:
-    """Range of the unit velocity projected on a fixed separating direction."""
+    """Unwrapped range shared by every direction tested on this interval."""
     _, signed_rate_deg_sec, duration_s = shortest_turn_parameters(heading0_deg, target_heading_deg, turn_rate_deg_sec)
     left = (
         _heading_at_time_from_turn_parameters(heading0_deg, target_heading_deg, signed_rate_deg_sec, duration_s, left_s)
@@ -1083,7 +1082,13 @@ def _projected_heading_range(
         )
         * DEG_TO_RAD
     )
-    lo, hi = min(left, right), max(left, right)
+    return min(left, right), max(left, right)
+
+
+@numba.njit(cache=True, fastmath=False)
+def _projected_heading_range(angles: tuple[float, float], normal: NDArray[np.float64]) -> tuple[float, float]:
+    """Extrema of the projected unit velocity over an unwrapped heading range."""
+    lo, hi = angles
     v0 = normal[0] * math.sin(lo) + normal[1] * math.cos(lo)
     v1 = normal[0] * math.sin(hi) + normal[1] * math.cos(hi)
     lower, upper = min(v0, v1), max(v0, v1)
@@ -1197,6 +1202,8 @@ def _directional_lower_bound_from_samples(
     include_hull: bool,
 ) -> float:
     """Evaluate projected-motion bounds using cached endpoint geometry."""
+    angles_a = _heading_range_rad(a_heading0_deg, a_target_heading_deg, a_turn_rate_deg_sec, left_s, right_s)
+    angles_b = _heading_range_rad(b_heading0_deg, b_target_heading_deg, b_turn_rate_deg_sec, left_s, right_s)
     best = 0.0
     for index in range(3 if include_hull else 2):
         if index < 2:
@@ -1207,22 +1214,8 @@ def _directional_lower_bound_from_samples(
         if length == 0.0:
             continue
         normal = closest / length
-        al, au = _projected_heading_range(
-            a_heading0_deg,
-            a_target_heading_deg,
-            a_turn_rate_deg_sec,
-            normal,
-            left_s,
-            right_s,
-        )
-        bl, bu = _projected_heading_range(
-            b_heading0_deg,
-            b_target_heading_deg,
-            b_turn_rate_deg_sec,
-            normal,
-            left_s,
-            right_s,
-        )
+        al, au = _projected_heading_range(angles_a, normal)
+        bl, bu = _projected_heading_range(angles_b, normal)
         directional = math.inf
         for corner in range(4):
             # Match _speed_rectangle_corner_points: (min,min), (max,min),
@@ -1558,20 +1551,19 @@ def _catch_up_projection_interval_with_turns_local(
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, 0.0, 0.0)
         return False, start_dist_m, 0.0
 
-    end_dist_m, end_points, end_closest = _sample_relative_hull_at_time(
-        rel_pos0=rel_pos0,
-        a_heading0_deg=a_heading0_deg,
-        a_target_heading_deg=a_target_heading_deg,
-        a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-        a_min_speed_mps=a_min_speed_mps,
-        a_max_speed_mps=a_max_speed_mps,
-        b_heading0_deg=b_heading0_deg,
-        b_target_heading_deg=b_target_heading_deg,
-        b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-        b_min_speed_mps=b_min_speed_mps,
-        b_max_speed_mps=b_max_speed_mps,
-        t_s=projection_time_s,
+    motion = (
+        a_heading0_deg,
+        a_target_heading_deg,
+        a_turn_rate_deg_sec,
+        a_min_speed_mps,
+        a_max_speed_mps,
+        b_heading0_deg,
+        b_target_heading_deg,
+        b_turn_rate_deg_sec,
+        b_min_speed_mps,
+        b_max_speed_mps,
     )
+    end_dist_m, end_points, end_closest = _sample_relative_hull_at_time(rel_pos0, *motion, projection_time_s)
 
     # These track the smallest sampled distance we have seen. They are useful both for
     # diagnostics and for early conflict detection when a sampled midpoint is already bad.
@@ -1581,50 +1573,15 @@ def _catch_up_projection_interval_with_turns_local(
         best_sample_dist_m = end_dist_m
         best_sample_time_s = projection_time_s
 
-    # If the whole horizon already certifies as safe from the endpoint distances, we can
-    # return immediately without any subdivision.
-    initial_lower_bound_m = _interval_distance_lower_bound(
-        start_dist_m=start_dist_m,
-        end_dist_m=end_dist_m,
-        lipschitz_mps=(
-            _interval_local_lipschitz_mps(
-                a_heading0_deg=a_heading0_deg,
-                a_target_heading_deg=a_target_heading_deg,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_heading0_deg,
-                b_target_heading_deg=b_target_heading_deg,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                t0_s=0.0,
-                t1_s=projection_time_s,
-                global_lipschitz_mps=global_lipschitz_mps,
-            )
-            if use_interval_local_lipschitz
-            else global_lipschitz_mps
-        ),
-        dt_s=projection_time_s,
-    )
     eta_horizon_m = (
         _deviation_envelope_m(
-            t_s=projection_time_s,
-            eta_const_m=eta_const_m,
-            eta_rate_mps=eta_rate_mps,
-            a_heading0_deg=a_heading0_deg,
-            a_target_heading_deg=a_target_heading_deg,
-            a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-            a_min_speed_mps=a_min_speed_mps,
-            a_max_speed_mps=a_max_speed_mps,
-            b_heading0_deg=b_heading0_deg,
-            b_target_heading_deg=b_target_heading_deg,
-            b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-            b_min_speed_mps=b_min_speed_mps,
-            b_max_speed_mps=b_max_speed_mps,
-            turn_speed_schedule_uncertainty_kt=turn_speed_schedule_uncertainty_kt,
-            turn_delay_max_s=turn_delay_max_s,
-            turn_rate_error_max=turn_rate_error_max,
+            projection_time_s,
+            eta_const_m,
+            eta_rate_mps,
+            *motion,
+            turn_speed_schedule_uncertainty_kt,
+            turn_delay_max_s,
+            turn_rate_error_max,
         )
         if has_envelope
         else 0.0
@@ -1638,6 +1595,15 @@ def _catch_up_projection_interval_with_turns_local(
     if end_dist_m < separation_threshold_m + eta_horizon_m + TURN_CERT_FP_GUARD_M:
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s)
         return False, best_sample_dist_m, best_sample_time_s
+
+    initial_lipschitz_mps = (
+        _interval_local_lipschitz_mps(*motion, 0.0, projection_time_s, global_lipschitz_mps)
+        if use_interval_local_lipschitz
+        else global_lipschitz_mps
+    )
+    initial_lower_bound_m = _interval_distance_lower_bound(
+        start_dist_m, end_dist_m, initial_lipschitz_mps, projection_time_s
+    )
     if initial_lower_bound_m >= separation_threshold_m + eta_horizon_m + TURN_CERT_FP_GUARD_M:
         _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s)
         return True, best_sample_dist_m, best_sample_time_s
@@ -1650,23 +1616,17 @@ def _catch_up_projection_interval_with_turns_local(
         stack_capacity += 1
         span_s *= 0.5
 
-    left_t_stack = np.empty(stack_capacity, dtype=np.float64)
-    right_t_stack = np.empty(stack_capacity, dtype=np.float64)
-    left_d_stack = np.empty(stack_capacity, dtype=np.float64)
-    right_d_stack = np.empty(stack_capacity, dtype=np.float64)
+    # Each interval inherits the envelope at its right endpoint. Monotonicity
+    # makes this an upper bound over the interval, including after subdivision.
+    intervals = np.empty((stack_capacity, 5))
     point_stack = np.empty((stack_capacity, 2, 4, 2))
     closest_stack = np.empty((stack_capacity, 2, 2))
-
-    top = 0
-    left_t_stack[top] = 0.0
-    right_t_stack[top] = projection_time_s
-    left_d_stack[top] = start_dist_m
-    right_d_stack[top] = end_dist_m
-    point_stack[top, 0] = rel_pos0
-    point_stack[top, 1] = end_points
-    closest_stack[top, 0] = rel_pos0
-    closest_stack[top, 1] = end_closest
-    top += 1
+    intervals[0] = 0.0, projection_time_s, start_dist_m, end_dist_m, eta_horizon_m
+    point_stack[0, 0] = rel_pos0
+    point_stack[0, 1] = end_points
+    closest_stack[0, 0] = rel_pos0
+    closest_stack[0, 1] = end_closest
+    top = 1
 
     # If we fail to certify a tiny interval, report the most critical lower bound we saw
     # rather than an arbitrary large sampled distance.
@@ -1677,74 +1637,29 @@ def _catch_up_projection_interval_with_turns_local(
 
     while top > 0:
         top -= 1
-        left_t_s = left_t_stack[top]
-        right_t_s = right_t_stack[top]
-        left_dist_m = left_d_stack[top]
-        right_dist_m = right_d_stack[top]
-        # The left child is stored above the parent before the right child reuses
-        # its slot, so these endpoint views need no temporary copies.
+        left_t_s, right_t_s = intervals[top, 0], intervals[top, 1]
+        left_dist_m, right_dist_m = intervals[top, 2], intervals[top, 3]
+        interval_eta_m = intervals[top, 4]
         interval_points = point_stack[top]
         interval_closest = closest_stack[top]
         dt_s = right_t_s - left_t_s
-        interval_lipschitz_mps = (
-            _interval_local_lipschitz_mps(
-                a_heading0_deg=a_heading0_deg,
-                a_target_heading_deg=a_target_heading_deg,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_heading0_deg,
-                b_target_heading_deg=b_target_heading_deg,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                t0_s=left_t_s,
-                t1_s=right_t_s,
-                global_lipschitz_mps=global_lipschitz_mps,
+        if left_t_s == 0.0 and right_t_s == projection_time_s:
+            interval_lower_bound_m = initial_lower_bound_m
+        else:
+            interval_lipschitz_mps = (
+                _interval_local_lipschitz_mps(*motion, left_t_s, right_t_s, global_lipschitz_mps)
+                if use_interval_local_lipschitz
+                else global_lipschitz_mps
             )
-            if use_interval_local_lipschitz
-            else global_lipschitz_mps
-        )
-
-        interval_lower_bound_m = _interval_distance_lower_bound(
-            start_dist_m=left_dist_m,
-            end_dist_m=right_dist_m,
-            lipschitz_mps=interval_lipschitz_mps,
-            dt_s=dt_s,
-        )
+            interval_lower_bound_m = _interval_distance_lower_bound(
+                left_dist_m, right_dist_m, interval_lipschitz_mps, dt_s
+            )
         if interval_lower_bound_m < most_critical_lower_bound_m:
             most_critical_lower_bound_m = interval_lower_bound_m
             most_critical_time_s = 0.5 * (left_t_s + right_t_s)
             most_critical_left_s = left_t_s
             most_critical_right_s = right_t_s
 
-        # The envelope is nondecreasing, so evaluating it at the interval's right
-        # endpoint bounds it over the whole interval, matching the inflated interval
-        # certificate.
-        interval_eta_m = (
-            _deviation_envelope_m(
-                t_s=right_t_s,
-                eta_const_m=eta_const_m,
-                eta_rate_mps=eta_rate_mps,
-                a_heading0_deg=a_heading0_deg,
-                a_target_heading_deg=a_target_heading_deg,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_heading0_deg,
-                b_target_heading_deg=b_target_heading_deg,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                turn_speed_schedule_uncertainty_kt=turn_speed_schedule_uncertainty_kt,
-                turn_delay_max_s=turn_delay_max_s,
-                turn_rate_error_max=turn_rate_error_max,
-            )
-            if has_envelope
-            else 0.0
-        )
-
-        # This whole interval is certified safe, so there is no need to look inside it.
         if interval_lower_bound_m >= separation_threshold_m + interval_eta_m + TURN_CERT_FP_GUARD_M:
             continue
 
@@ -1752,16 +1667,7 @@ def _catch_up_projection_interval_with_turns_local(
             directional_lower_bound_m = _directional_lower_bound_from_samples(
                 interval_points,
                 interval_closest,
-                a_heading0_deg,
-                a_target_heading_deg,
-                a_turn_rate_deg_sec,
-                a_min_speed_mps,
-                a_max_speed_mps,
-                b_heading0_deg,
-                b_target_heading_deg,
-                b_turn_rate_deg_sec,
-                b_min_speed_mps,
-                b_max_speed_mps,
+                *motion,
                 left_t_s,
                 right_t_s,
                 separation_threshold_m + interval_eta_m + TURN_CERT_FP_GUARD_M,
@@ -1793,44 +1699,20 @@ def _catch_up_projection_interval_with_turns_local(
                 diagnostic_out, DIAGNOSTIC_INTERVAL_BOUND, most_critical_left_s, most_critical_right_s
             )
             return False, most_critical_lower_bound_m, math.nan
-        mid_dist_m, mid_points, mid_closest = _sample_relative_hull_at_time(
-            rel_pos0=rel_pos0,
-            a_heading0_deg=a_heading0_deg,
-            a_target_heading_deg=a_target_heading_deg,
-            a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-            a_min_speed_mps=a_min_speed_mps,
-            a_max_speed_mps=a_max_speed_mps,
-            b_heading0_deg=b_heading0_deg,
-            b_target_heading_deg=b_target_heading_deg,
-            b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-            b_min_speed_mps=b_min_speed_mps,
-            b_max_speed_mps=b_max_speed_mps,
-            t_s=mid_t_s,
-        )
+        mid_dist_m, mid_points, mid_closest = _sample_relative_hull_at_time(rel_pos0, *motion, mid_t_s)
         if mid_dist_m < best_sample_dist_m:
             best_sample_dist_m = mid_dist_m
             best_sample_time_s = mid_t_s
 
-        # A midpoint inside the inflated threshold can never be certified, so the
-        # search can stop early. With no envelope this is the plain conflict witness.
         mid_eta_m = (
             _deviation_envelope_m(
-                t_s=mid_t_s,
-                eta_const_m=eta_const_m,
-                eta_rate_mps=eta_rate_mps,
-                a_heading0_deg=a_heading0_deg,
-                a_target_heading_deg=a_target_heading_deg,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_heading0_deg,
-                b_target_heading_deg=b_target_heading_deg,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                turn_speed_schedule_uncertainty_kt=turn_speed_schedule_uncertainty_kt,
-                turn_delay_max_s=turn_delay_max_s,
-                turn_rate_error_max=turn_rate_error_max,
+                mid_t_s,
+                eta_const_m,
+                eta_rate_mps,
+                *motion,
+                turn_speed_schedule_uncertainty_kt,
+                turn_delay_max_s,
+                turn_rate_error_max,
             )
             if has_envelope
             else 0.0
@@ -1841,20 +1723,15 @@ def _catch_up_projection_interval_with_turns_local(
             )
             return False, best_sample_dist_m, best_sample_time_s
 
-        # Push the two child intervals. DFS keeps memory small and tends to find nearby
-        # conflicts quickly once an interval starts looking critical.
-        left_t_stack[top + 1] = left_t_s
-        right_t_stack[top + 1] = mid_t_s
-        left_d_stack[top + 1] = left_dist_m
-        right_d_stack[top + 1] = mid_dist_m
+        # Save the left child first, then reuse the parent slot for the right
+        # child. Its right endpoint and envelope are unchanged.
+        intervals[top + 1] = left_t_s, mid_t_s, left_dist_m, mid_dist_m, mid_eta_m
         point_stack[top + 1, 0], point_stack[top + 1, 1] = interval_points[0], mid_points
         closest_stack[top + 1, 0], closest_stack[top + 1, 1] = interval_closest[0], mid_closest
-
-        left_t_stack[top] = mid_t_s
-        left_d_stack[top] = mid_dist_m
+        intervals[top, 0] = mid_t_s
+        intervals[top, 2] = mid_dist_m
         point_stack[top, 0] = mid_points
         closest_stack[top, 0] = mid_closest
-        # The right child's right endpoint already occupies the reused slot.
         top += 2
 
     _record_solver_diagnostic(diagnostic_out, DIAGNOSTIC_SAMPLED_MINIMUM, best_sample_time_s, best_sample_time_s)
