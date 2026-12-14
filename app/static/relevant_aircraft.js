@@ -625,14 +625,14 @@
     text(
       "resultTitle",
       c.status === "certified_safe"
-        ? `Separation certified for ${fmt(c.horizon_s / 60)} min`
+        ? `Separation confirmed for ${fmt(c.horizon_s / 60)} min`
         : c.status === "unresolved"
-          ? "Separation has not been certified"
-          : "The required motion is unsupported",
+          ? "Separation could not be confirmed"
+          : "Motion outside the model",
     );
     const explanation =
       c.status === "unresolved"
-        ? " This result does not establish a conflict."
+        ? " An inconclusive bound can give the same result as a loss of separation."
         : "";
     text(
       "resultReason",
@@ -649,14 +649,14 @@
       !params.vertical_enabled
         ? "Not used"
         : v === null
-          ? "Not established"
+          ? "Unresolved"
           : v === 0
             ? "From the start"
             : `From ${seconds(v)}`,
     );
     text(
       "allowanceLabel",
-      profileBound === null ? "Extra lateral allowance" : "Base-hull allowance",
+      profileBound === null ? "Extra lateral allowance" : "Allowance for comparison",
     );
     text(
       "allowanceMetric",
@@ -679,17 +679,17 @@
       lateral === null
         ? "The altitude bands remain separated throughout the requested horizon."
         : v !== null && v < c.horizon_s
-          ? `Lateral separation is required through ${seconds(c.lateral_horizon_s)}. Vertical separation covers the remaining horizon.`
+          ? `Lateral separation is required up to ${seconds(c.lateral_horizon_s)}. The altitude bands remain separated from then on.`
           : "Lateral separation is required throughout the requested horizon.",
     );
-    let diagnostic = "No lateral diagnostic was needed.";
+    let diagnostic = "Vertical separation alone is sufficient.";
     if (lateral) {
       if (lateral.diagnostic_kind === "straight_minimum")
-        diagnostic = `Base-hull minimum: ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}.`;
+        diagnostic = `At constant speeds, the minimum distance is ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}.`;
       else if (lateral.diagnostic_kind === "sampled_minimum")
-        diagnostic = `Smallest base-hull sample: ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}. This is not a continuous-time minimum.`;
+        diagnostic = `At constant speeds, the smallest sampled distance is ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}. The aircraft may come closer between samples.`;
       else if (lateral.diagnostic_kind === "interval_bound")
-        diagnostic = `Base-hull lower bound: ${nm(lateral.base_min_distance_m)} over ${seconds(lateral.base_bound_interval_s[0])} to ${seconds(lateral.base_bound_interval_s[1])}.`;
+        diagnostic = `At constant speeds, the lower bound is ${nm(lateral.base_min_distance_m)} from ${seconds(lateral.base_bound_interval_s[0])} to ${seconds(lateral.base_bound_interval_s[1])}.`;
       else diagnostic = "No lateral distance diagnostic is available.";
     }
     text("diagnostic", diagnostic);
@@ -698,25 +698,25 @@
       const [left, right] = lateral.profile_bound_interval_s;
       text(
         "profileDiagnostic",
-        `Speed-profile lower bound: ${nm(profileBound)} throughout 0 to ${seconds(c.lateral_horizon_s)}, after declared errors. Weakest interval: ${seconds(left)} to ${seconds(right)}. Certification includes an extra ${detail.profile_refinement_margin_m} m clearance margin; this is empirical, not a proved roundoff bound.`,
+        `Allowing for speed changes and the specified errors, the lower bound is ${nm(profileBound)} from 0 to ${seconds(c.lateral_horizon_s)}. The lowest bound occurs between ${seconds(left)} and ${seconds(right)}. This check requires an extra ${detail.profile_refinement_margin_m} m of clearance. The margin is based on numerical tests. A general bound on rounding error remains unproved.`,
       );
     }
     $("profileLegend").hidden = profileBound === null;
     text(
       "enclosureLegend",
-      profileBound === null ? "Spacing + allowance" : "Base enclosure reference",
+      profileBound === null ? "Minimum + allowance" : "Minimum + allowance (comparison)",
     );
     text(
       "distanceCaption",
       profileBound === null
-        ? "The curve samples the constant-speed base hull. The certificate checks the whole required interval, using the displayed allowance. Samples alone do not establish safety."
-        : `The green line is the speed-profile lower bound for the whole lateral interval, after declared errors. It exceeds requested spacing by at least ${detail.profile_refinement_margin_m} m. The base curve and orange enclosure threshold are conservative references; their crossing does not contradict this certificate.`,
+        ? "The curve shows the minimum distance at each plotted time for constant speeds. The check also covers the time between samples and includes the displayed allowance."
+        : `The green line gives a lower bound for varying speeds over the whole lateral check, including the specified errors. It clears the required separation by at least ${detail.profile_refinement_margin_m} m. The blue curve can cross the orange line when the first check is inconclusive.`,
     );
     $("distanceCanvas").setAttribute(
       "aria-label",
       profileBound === null
-        ? "Sampled base-hull distance and the threshold used for the certificate"
-        : "Speed-profile lower bound and requested spacing, with the base-hull enclosure shown for reference",
+        ? "Distance for constant speeds and required separation including the allowance"
+        : "Lower bound for varying speeds and required separation, with the constant-speed calculation for comparison",
     );
     $("geometryNotice").hidden = !detail.geometry_note;
     text("geometryNotice", detail.geometry_note || "");
@@ -1200,9 +1200,9 @@
       "hullCaption",
       required
         ? (c.lateral?.profile_min_distance_lower_bound_m ?? null) !== null
-          ? `Base-hull distance ${nm(frame.base_distance_m)}. The outer circle is the conservative base enclosure reference (${nm(effectiveThreshold)}), not the speed-profile acceptance threshold. The dotted circle shows requested spacing.`
-          : `Base-hull distance ${nm(frame.base_distance_m)}. The outer circle is ${nm(effectiveThreshold)}: spacing plus the allowance used for this lateral interval. The dotted circle shows the requested spacing.`
-        : `Base-hull distance ${nm(frame.base_distance_m)}. Lateral separation is not required at this time; the grey circle shows the requested spacing for reference.`,
+          ? `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The outer circle (${nm(effectiveThreshold)}) shows the first check for comparison. The check for varying speeds uses the dotted circle and a separate numerical margin.`
+          : `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The dotted circle shows the required separation. The outer circle (${nm(effectiveThreshold)}) includes the allowance.`
+        : `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The altitude bands are separated, so the grey circle shows the lateral requirement for reference only.`,
     );
   }
 
@@ -1255,7 +1255,7 @@
     markTime(plot, detail.times_s[selected], "#64748b");
     text(
       "verticalCaption",
-      `Unrounded band gap at this time: ${fmt(detail.vertical[selected].gap_fl, 2)} FL; required: ${fmt(params.required_vertical_gap_fl)} FL. Bands include all faster progress. The marked resolution time also respects the rounding grid.`,
+      `The gap between the bands is ${fmt(detail.vertical[selected].gap_fl, 2)} FL before rounding. The required gap is ${fmt(params.required_vertical_gap_fl)} FL. The bands include faster climbs and descents. The time of vertical separation accounts for rounding.`,
     );
   }
 
@@ -1269,7 +1269,7 @@
     text("selectedTime", seconds(detail.times_s[selected]));
     text(
       "windowCaption",
-      `Showing ${seconds(windowEnd())} of the ${seconds(detail.certificate.horizon_s)} horizon. The decision covers the full requested horizon.`,
+      `Plot duration ${seconds(windowEnd())} · Lookahead ${seconds(detail.certificate.horizon_s)}`,
     );
     if (detail.geometry) {
       drawSpatial(count);

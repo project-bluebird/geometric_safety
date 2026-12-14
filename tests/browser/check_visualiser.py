@@ -170,7 +170,10 @@ def test_presets_unsupported_motion_and_real_server_validation(page: Page) -> No
     assert {"certified_safe", "unresolved"} <= statuses
 
     _preset(page, "lateral_only")
-    assert "does not establish a conflict" in page.locator("#resultReason").inner_text()
+    assert (
+        "An inconclusive bound can give the same result as a loss of separation"
+        in page.locator("#resultReason").inner_text()
+    )
     assert page.locator("#resultCard").evaluate("el => getComputedStyle(el).borderLeftColor") == "rgb(197, 106, 100)"
     _preset(page, "single_turn_dodge")
     page.locator("#editInputs").click()
@@ -240,16 +243,20 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
     assert min(frame.base_distance_m for frame in detail.geometry.frames) < detail.geometry.effective_threshold_m
 
     expect(page.locator("#resultCard")).to_have_attribute("data-status", "certified_safe")
-    expect(page.locator("#profileDiagnostic")).to_contain_text(f"{bound / NMI_TO_M:.2f} NM throughout 0 to 180 s")
-    expect(page.locator("#profileDiagnostic")).to_contain_text("after declared errors")
-    expect(page.locator("#profileDiagnostic")).to_contain_text(f"{PROFILE_REFINEMENT_MARGIN_M:g} m clearance margin")
-    expect(page.locator("#profileDiagnostic")).to_contain_text("not a proved roundoff bound")
-    expect(page.locator("#allowanceLabel")).to_have_text("Base-hull allowance")
-    expect(page.locator("#enclosureLegend")).to_have_text("Base enclosure reference")
+    expect(page.locator("#profileDiagnostic")).to_contain_text(
+        f"lower bound is {bound / NMI_TO_M:.2f} NM from 0 to 180 s"
+    )
+    expect(page.locator("#profileDiagnostic")).to_contain_text("Allowing for speed changes and the specified errors")
+    expect(page.locator("#profileDiagnostic")).to_contain_text(f"extra {PROFILE_REFINEMENT_MARGIN_M:g} m of clearance")
+    expect(page.locator("#profileDiagnostic")).to_contain_text("A general bound on rounding error remains unproved")
+    expect(page.locator("#allowanceLabel")).to_have_text("Allowance for comparison")
+    expect(page.locator("#enclosureLegend")).to_have_text("Minimum + allowance (comparison)")
     expect(page.locator("#profileLegend")).to_be_visible()
-    expect(page.locator("#distanceCaption")).to_contain_text("their crossing does not contradict this certificate")
+    expect(page.locator("#distanceCaption")).to_contain_text("curve can cross the orange line")
     expect(page.locator("#distanceCaption")).to_contain_text(f"at least {detail.profile_refinement_margin_m:g} m")
-    expect(page.locator("#hullCaption")).to_contain_text("not the speed-profile acceptance threshold")
+    expect(page.locator("#hullCaption")).to_contain_text(
+        "check for varying speeds uses the dotted circle and a separate numerical margin"
+    )
 
     # The actual green stroke covers the whole checked interval, not just the
     # weakest interval reported by the solver, and uses the bound's true height.
@@ -284,8 +291,8 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
     expect(page.locator("#profileDiagnostic")).to_be_hidden()
     expect(page.locator("#profileLegend")).to_be_hidden()
     expect(page.locator("#allowanceLabel")).to_have_text("Extra lateral allowance")
-    expect(page.locator("#enclosureLegend")).to_have_text("Spacing + allowance")
-    expect(page.locator("#distanceCaption")).to_contain_text("using the displayed allowance")
+    expect(page.locator("#enclosureLegend")).to_have_text("Minimum + allowance")
+    expect(page.locator("#distanceCaption")).to_contain_text("includes the displayed allowance")
     assert not page.evaluate("window.canvasDraws.distanceCanvas.strokes.some(s => s.colour === '#339985')")
 
 

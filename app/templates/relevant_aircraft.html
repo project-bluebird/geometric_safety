@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Heading separation explorer</title>
+  <title>Aircraft separation</title>
   <link rel="stylesheet" href="/static/relevant_aircraft.css?v={{ asset_versions['relevant_aircraft.css'] }}" />
   <script src="/static/relevant_aircraft.js?v={{ asset_versions['relevant_aircraft.js'] }}" defer></script>
 </head>
@@ -16,8 +16,8 @@
 {%- endmacro %}
 <main>
   <header class="page-header">
-    <div><p class="eyebrow">Geometric safety</p><h1>The encounter, in view</h1></div>
-    <p class="intro">Start with the paths. Follow the geometry through time, with the decision alongside.</p>
+    <div><p class="eyebrow">Geometric safety</p><h1>Aircraft separation</h1></div>
+    <p class="intro">How do changes of heading, speed and level affect the separation between two aircraft?</p>
   </header>
   <section class="encounter-toolbar" aria-label="Encounter selection">
     <label for="preset">Example encounter
@@ -31,13 +31,13 @@
   </section>
   <div class="shell">
     <details id="encounterInputs">
-      <summary>Aircraft and separation bounds</summary>
+      <summary>Aircraft and separation requirements</summary>
     <aside class="card input-panel">
       <!-- The submit handler reveals invalid fields before reporting validity. -->
       <form id="inputs" novalidate>
         <fieldset><legend>Separation check</legend><div class="fields">
-          {{ number('separation_threshold_nm', 'Lateral spacing (NM)', 0.1, 50) }}
-          {{ number('horizon_s', 'Horizon (s)', 0, 1800) }}
+          {{ number('separation_threshold_nm', 'Required separation (NM)', 0.1, 50) }}
+          {{ number('horizon_s', 'Lookahead (s)', 0, 1800) }}
         </div></fieldset>
         {% for key, name in [('a', 'A'), ('b', 'B')] %}
         <fieldset><legend><span class="aircraft-dot {{ key }}"></span>Aircraft {{ name }}</legend>
@@ -54,13 +54,13 @@
         </fieldset>
         {% endfor %}
         <fieldset><legend>Vertical separation</legend>
-          <label class="check"><input type="checkbox" id="vertical_enabled" data-path="vertical_enabled" />Use minimum climb / descent rate</label>
+          <label class="check"><input type="checkbox" id="vertical_enabled" data-path="vertical_enabled" />Include vertical separation</label>
           <div class="vertical-input"><div class="fields">
             {{ number('minimum_vertical_rate_fpm', 'Minimum rate (ft/min)', 0, 10000) }}
             {{ number('required_vertical_gap_fl', 'Required gap (FL)', 0, 100) }}
             {{ number('vertical_rounding_fl', 'Rounding grid (FL)', 0, 100, 1) }}
           </div>
-          <p class="help">Both aircraft move immediately towards their selected level at this rate or faster, without overshoot. Zero gives no progress guarantee. A grid of zero disables rounding.</p></div>
+          <p class="help">Each aircraft climbs or descends at least this fast until it reaches its selected level. A minimum rate of zero allows level flight. A grid of zero disables rounding.</p></div>
         </fieldset>
         <details><summary>Positions and additional bounds</summary><div class="fields">
           {{ number('a.lat', 'A latitude (°)', -90, 90) }}
@@ -70,9 +70,9 @@
           {{ number('relative_position_error_m', 'Relative position error (NM)', 0, 100000, scale=unit_scales['NM']) }}
           {{ number('relative_velocity_error_mps', 'Relative velocity error (kt)', 0, 500, scale=unit_scales['kt']) }}
         </div>
-        <p class="help">Headings share A’s local north/east frame. Geographic coordinates are projected locally; projection errors need their own declared bound.</p></details>
+        <p class="help">The calculation uses a local plane centred on A. Both headings refer to north at A. The error bounds must include any uncertainty introduced by the projection.</p></details>
         <button type="submit" id="evaluateBtn">Evaluate encounter</button>
-        <p class="help">Speeds may vary anywhere within their bounds, through the turn and afterwards. Turns follow the shortest direction at the stated rate.</p>
+        <p class="help">Each aircraft turns immediately through the smaller angle at the specified rate. Its speed may vary within the limits during and after the turn.</p>
       </form>
     </aside>
     </details>
@@ -100,24 +100,24 @@
         <input id="timeSlider" type="range" min="0" max="0" step="1" value="0" />
         <div class="time-row"><p class="help" id="windowCaption"></p><div class="time-buttons">
           <button type="button" class="quiet" id="startBtn">Start</button>
-          <button type="button" class="quiet" id="limitBtn">Lateral limit</button>
+          <button type="button" class="quiet" id="limitBtn">End of lateral check</button>
         </div></div>
       </section>
       <div id="plots" class="plot-grid" hidden>
         <section class="card plot-card" id="spatialCard">
           <div class="plot-heading"><h2>Plan view</h2><span class="legend"><span class="key a">A</span><span class="key b">B</span></span></div>
           <canvas id="spatialCanvas" role="img" aria-label="Constant-speed reference trajectories in the shared local frame"></canvas>
-          <p class="help">Solid paths use the midpoint speeds. Dotted paths and segments show the base hull’s speed limits. The extra allowance is shown in the relative view.</p>
+          <p class="help">Solid lines show flight at the midpoint of each speed range. Dotted lines show flight at the lower and upper limits. The segments join the positions at the selected time.</p>
         </section>
         <section class="card plot-card" id="distanceCard">
-          <h2>Lateral distance over time</h2>
-          <canvas id="distanceCanvas" role="img" aria-label="Sampled base-hull distance and the threshold used for the certificate"></canvas>
-          <div class="legend"><span class="key base">Base hull</span><span class="key threshold" id="enclosureLegend">Spacing + allowance</span><span class="key safe" id="profileLegend" hidden>Speed-profile lower bound</span><span class="key spacing">Requested spacing</span><span class="key inactive">Lateral check not required</span></div>
+          <h2>Lateral separation over time</h2>
+          <canvas id="distanceCanvas" role="img" aria-label="Distance for constant speeds and required separation including the allowance"></canvas>
+          <div class="legend"><span class="key base">Constant speeds</span><span class="key threshold" id="enclosureLegend">Minimum + allowance</span><span class="key safe" id="profileLegend" hidden>Lower bound for varying speeds</span><span class="key spacing">Required separation</span><span class="key inactive">Lateral check not required</span></div>
           <p class="help" id="distanceCaption"></p>
         </section>
         <section class="card plot-card" id="hullCard">
           <h2>Relative geometry at selected time</h2>
-          <canvas id="hullCanvas" role="img" aria-label="Relative-position base hull and protected separation circle"></canvas>
+          <canvas id="hullCanvas" role="img" aria-label="Possible relative positions at constant speeds and the required separation"></canvas>
           <p class="help" id="hullCaption"></p>
           <p class="help">Axes stay fixed across the displayed time window.</p>
         </section>
@@ -130,7 +130,7 @@
       <p class="card notice" id="geometryNotice" hidden></p>
       <details class="card" id="mapSection">
         <summary>Explore other positions for aircraft B</summary>
-        <p class="help">Each cell runs the same certificate. Click a cell to select B’s position. Red means separation was not certified; it does not establish a conflict.</p>
+        <p class="help">Select a cell to move B to that position. The same separation check applies to every cell. Red means the check could not confirm separation. The aircraft may still remain separated.</p>
         <div class="map-controls">
           {{ number('view_half_extent_nm', 'Map half-span (NM)', 5, 100) }}
           {{ number('grid_density', 'Cells per side', 15, 101, 1) }}
@@ -139,12 +139,12 @@
         <p id="gridStatus" class="help" role="status">Map not evaluated.</p>
         <canvas id="gridCanvas" role="img" aria-label="Certificate results for aircraft B positions" tabindex="0"></canvas>
         <div class="legend"><span class="key safe">Certified</span><span class="key unresolved">Unresolved</span><span class="key unsupported">Unsupported</span></div>
-        <p class="help">The latitude/longitude fields provide a keyboard alternative to selecting a cell. The map refreshes on request.</p>
+        <p class="help">B’s coordinates can also be entered in the latitude and longitude fields. Select Evaluate map to update the results.</p>
       </details>
-      <details class="card assumptions"><summary>What the certificate assumes</summary>
-        <p>The heading law is an immediate fixed-rate shortest turn, followed by straight continuation. The speed bounds and declared heading, position and relative-velocity errors must hold throughout the checked interval. Route turns and response delays are outside this model.</p>
-        <p>With vertical separation enabled, each aircraft progresses towards its selected level at or above the declared minimum rate and remains there. Levels have no altitude-error allowance. The plotted bands are unrounded; the verified resolution time also respects the selected rounding grid.</p>
-        <p>The relative view shows the constant-speed hull for the two declared speed ranges. The allowance covers speed changes and declared errors. When a speed-profile bound certifies separation, the hull and allowance remain visible for comparison. Numerical clearance margins are based on empirical checks.</p>
+      <details class="card assumptions"><summary>Motion assumptions and limits</summary>
+        <p>Each aircraft follows its target heading after the turn. The model excludes response delays and subsequent route turns. The speed limits and the bounds on heading and relative velocity apply throughout the lateral check. The position error applies at the start.</p>
+        <p>With vertical separation enabled, each aircraft moves towards its selected level from the start and levels off without overshooting. The model assumes exact flight levels. The plot shows unrounded bands. The check also accounts for the chosen rounding grid.</p>
+        <p>The shaded region in the relative view contains the possible positions of A relative to B if each aircraft holds a constant speed within its limits. The first check adds an allowance for speed changes and other errors. A second check can account for varying speeds directly. The numerical margins are based on empirical tests.</p>
       </details>
     </div>
   </div>

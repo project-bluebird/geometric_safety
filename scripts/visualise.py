@@ -1,7 +1,7 @@
 """Matplotlib drawing functions and standalone demo entrypoint.
 
-Run with ``uv run --locked python -m scripts.visualise heatmap`` or
-``uv run --locked python -m scripts.visualise turns``.
+Run with ``uv run -m scripts.visualise heatmap`` or
+``uv run -m scripts.visualise turns``.
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
-"""Prepare display samples around the library's heading certificates.
+"""Prepare plots of the aircraft trajectories and separation bounds.
 
-Decisions, geographic conversion, speed enclosure and vertical bands all use
-the library. Samples explain the result; they never determine acceptance.
+The library checks separation over the whole interval. The plots show
+samples of the geometry at selected times.
 """
 
 from dataclasses import dataclass
@@ -380,7 +380,7 @@ def presets() -> list[Preset]:
     options = [
         Preset(
             id="vertical_clearance",
-            title="Climb before a later crossing",
+            title="Climb before crossing",
             description=(
                 "B climbs from FL330 to FL350. The minimum rate determines how long lateral separation is needed."
             ),
@@ -390,8 +390,8 @@ def presets() -> list[Preset]:
     options.append(
         Preset(
             id="lateral_only",
-            title="The same encounter, lateral only",
-            description="The full horizon requires lateral separation when vertical progress is not declared.",
+            title="Crossing with lateral separation only",
+            description="With vertical separation disabled, the lateral check covers the full prediction horizon.",
             params=clearance.model_copy(update={"vertical_enabled": False}),
         )
     )
@@ -431,10 +431,7 @@ def presets() -> list[Preset]:
             Preset(
                 id=scenario.preset_id,
                 title=scenario.title,
-                description=(
-                    "Speeds may vary throughout the turn and its straight continuation. "
-                    "The filter assesses the full interval under these speed bounds."
-                ),
+                description="Both aircraft may change speed within their limits during and after the turn.",
                 params=VisualParams(
                     a=inputs[0],
                     b=inputs[1],

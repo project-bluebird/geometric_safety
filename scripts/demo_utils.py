@@ -56,7 +56,7 @@ class TurnDemoScenario:
 TURN_DEMO_SCENARIOS: tuple[TurnDemoScenario, ...] = (
     TurnDemoScenario(
         preset_id="single_turn_dodge",
-        title="Single-turn dodge",
+        title="A turns left onto heading 270°",
         a_lat=DEMO_REF_LAT,
         a_lon=DEMO_REF_LON,
         a_heading_deg=0.0,
@@ -76,7 +76,7 @@ TURN_DEMO_SCENARIOS: tuple[TurnDemoScenario, ...] = (
     ),
     TurnDemoScenario(
         preset_id="single_turn_cut_in",
-        title="Single-turn cut-in",
+        title="B turns right onto heading 225°",
         a_lat=DEMO_REF_LAT,
         a_lon=DEMO_REF_LON,
         a_heading_deg=135.0,
@@ -96,7 +96,7 @@ TURN_DEMO_SCENARIOS: tuple[TurnDemoScenario, ...] = (
     ),
     TurnDemoScenario(
         preset_id="mutual_opening_turns",
-        title="Mutual opening turns",
+        title="Both aircraft turn apart",
         a_lat=DEMO_REF_LAT,
         a_lon=DEMO_REF_LON,
         a_heading_deg=180.0,
@@ -116,7 +116,7 @@ TURN_DEMO_SCENARIOS: tuple[TurnDemoScenario, ...] = (
     ),
     TurnDemoScenario(
         preset_id="mutual_closing_turns",
-        title="Mutual closing turns",
+        title="Both aircraft turn towards each other",
         a_lat=DEMO_REF_LAT,
         a_lon=DEMO_REF_LON,
         a_heading_deg=180.0,
