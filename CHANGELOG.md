@@ -12,6 +12,8 @@
 
 - Both heading result types require an explicit status check, such as `result.status == "certified_safe"`. Using a result as a Boolean raises `TypeError`. The [functions taking nominal speeds](docs/existing-calls.md) still return tuples.
 - The heading interface rejects Boolean inputs and numeric conversions that lose precision. It preserves the direction of turns near a 180° difference. The [input limits](docs/motion-models.md#prescribed-heading-motion) also apply to NumPy scalars and large integers.
+- With flight-level rounding enabled, the nominal-speed functions now apply the grid tolerance (`1e-9` FL per band edge) at level-off. If the rounded gap meets the vertical minimum, the lateral check can end there. `VerticalSeparation` also requires the unrounded gap to meet the minimum.
+- Vertical rounding raises `ValueError` if the absolute grid index exceeds `2**52`.
 - Near a numerical limit, the lateral check may be unable to confirm separation. Missing distance or time diagnostics give no assurance of separation. See [numerical limits](docs/motion-models.md#numerical-limits).
 - The package supports Python 3.13 and 3.14. The visualiser and research tools run from the checkout. Application code should import from the [public API](docs/api.md).
 
