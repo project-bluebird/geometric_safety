@@ -6,11 +6,13 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import sys
 from typing import TypedDict
 
 from geometric_safety import certify_heading_separation
 from paper.aviation_2027_abstract.compare_models import (
     DATA,
+    REPOSITORY,
     Comparison,
     Geometry,
     Wider,
@@ -22,6 +24,7 @@ from paper.aviation_2027_abstract.compare_models import (
 )
 from paper.aviation_2027_abstract.study_data import CaseInput, LibraryDecision, ReferenceRow
 from paper.benchmark_contracts import digest
+from paper.isolated_worker import run_isolated
 
 
 class Baseline(TypedDict):
@@ -141,4 +144,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.aviation_2027_abstract.summarise_results", sys.argv[1:], REPOSITORY)

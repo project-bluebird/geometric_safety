@@ -5,17 +5,34 @@ inherited PYTHONPATH can select a different library or an archived paper package
 """
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import importlib
 from importlib.abc import MetaPathFinder
 from importlib.machinery import ModuleSpec, PathFinder
 from importlib.util import find_spec
+from multiprocessing import get_context
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import ModuleType
+
+
+def _set_python_cache(prefix: str | None) -> None:
+    # Spawn inherits NUMBA_CACHE_DIR but loses the parent's sys.pycache_prefix.
+    # Set it before unpickling a task imports the study and its numerical helpers.
+    sys.pycache_prefix = prefix
+
+
+def study_pool(max_workers: int) -> ProcessPoolExecutor:
+    """Start workers that share the study's fresh bytecode and Numba caches."""
+    return ProcessPoolExecutor(
+        max_workers=max_workers,
+        mp_context=get_context("spawn"),
+        initializer=_set_python_cache,
+        initargs=(sys.pycache_prefix,),
+    )
 
 
 class _SelectedPackageFinder(MetaPathFinder):
@@ -40,7 +57,8 @@ class _SelectedPackageFinder(MetaPathFinder):
 def worker_command(
     module: str, arguments: list[str], source: Path | None = None, *, inputs: tuple[Path, ...] = ()
 ) -> list[str]:
-    command = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--module", module]
+    flags = ["-O"] * sys.flags.optimize
+    command = [sys.executable, *flags, "-I", "-B", str(Path(__file__).resolve()), "--module", module]
     if source is not None:
         command.extend(("--source", str(source.resolve())))
     for path in inputs:
@@ -58,6 +76,12 @@ def main() -> None:
     parser.add_argument(
         "--module",
         choices=(
+            "paper.aviation_2027_abstract.compare_models",
+            "paper.aviation_2027_abstract.measure_timings",
+            "paper.aviation_2027_abstract.summarise_results",
+            "paper.measure_heading_study",
+            "paper.run_heading_study",
+            "scripts.benchmark_relevant_aircraft",
             "paper.benchmark_library_versions",
             "paper.validate_performance_parity",
             "paper.validate_directional_production",
@@ -103,7 +127,8 @@ def main() -> None:
             raise RuntimeError("Worker imported a library outside the selected source")
         arguments: list[str] = args.arguments
         sys.argv = [args.module, *(arguments[1:] if arguments[:1] == ["--"] else arguments)]
-        runpy.run_module(args.module, run_name="__main__")
+        # The process pools need to import submitted functions by module name.
+        importlib.import_module(args.module).main()
         if package_hashes != module_hashes(expected.parent):
             raise RuntimeError("Selected package changed during measurement")
         if harness_hashes != module_hashes(Path(__file__).parent):

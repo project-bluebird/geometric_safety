@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import signal
 import subprocess
@@ -42,6 +43,43 @@ from paper.benchmark_library_versions import (
 from paper.isolated_worker import worker_command
 from paper.validate_directional_production import benchmark
 from paper.validate_performance_parity import ParityReport, compare_reports, read_parity_report, run_worker
+
+
+def test_study_pool_ignores_timestamp_valid_bytecode(tmp_path: Path) -> None:
+    source = tmp_path / "study_helper.py"
+    source.write_text('VALUE = "stale"\n')
+    py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    stamp = source.stat()
+    source.write_text('VALUE = "fresh"\n')
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    # Reproduce an isolated worker. With -B Python still reads existing bytecode.
+    code = """
+from pydoc import locate
+import sys
+sys.path[:0] = sys.argv[1:3]
+from paper.isolated_worker import study_pool
+sys.pycache_prefix = sys.argv[3]
+with study_pool(1) as pool:
+    print(pool.submit(locate, "study_helper.VALUE").result())
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            code,
+            str(Path(__file__).parents[2]),
+            str(tmp_path),
+            str(tmp_path / "cache"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.stdout.strip() == "fresh"
 
 
 def _snapshot(destination: Path, *, archived_paper: bool = False, without_heading: bool = False) -> Path:

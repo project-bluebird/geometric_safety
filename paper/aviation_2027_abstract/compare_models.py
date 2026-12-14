@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from copy import deepcopy
 from dataclasses import replace
 from itertools import product
 import json
 from pathlib import Path
+import sys
 from typing import TypedDict
 
 import mpmath as mp
@@ -19,6 +20,7 @@ from geometric_safety import HeadingMotion, certify_heading_separation
 from paper.aviation_2027_abstract.study_data import CaseInput, ComparedRow, LibraryDecision, QueryInput
 from paper.benchmark_contracts import digest
 from paper.heading_study_reference import Classification, Model, Motion, Query, classify
+from paper.isolated_worker import run_isolated, study_pool
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -180,6 +182,7 @@ def study_hashes(run_dir: Path | None = None) -> dict[str, dict[str, str]]:
         *REPOSITORY.joinpath("geometric_safety").glob("*.py"),
         REPOSITORY / "paper/heading_study_reference.py",
         REPOSITORY / "paper/benchmark_contracts.py",
+        REPOSITORY / "paper/isolated_worker.py",
         *ROOT.glob("*.py"),
         *DATA.glob("*.jsonl"),
     ]
@@ -232,7 +235,7 @@ def main() -> None:
     if len(unique) != 621:
         raise ValueError(f"Expected 621 distinct initial queries, found {len(unique)}")
     with (
-        ProcessPoolExecutor(max_workers=4) as pool,
+        study_pool(max_workers=4) as pool,
         (run_dir / "model-comparison.jsonl").open("x") as output,
     ):
         futures = [pool.submit(compare, row) for row in unique.values()]
@@ -263,7 +266,7 @@ def main() -> None:
             case["query"]["a"]["target_deg"] = case["query"]["a"]["heading_deg"] + turn
             extensions.append(case)
     with (
-        ProcessPoolExecutor(max_workers=4) as pool,
+        study_pool(max_workers=4) as pool,
         (run_dir / "doubled-wider.jsonl").open("x") as output,
     ):
         futures = [pool.submit(wider, case) for case in extensions]
@@ -286,4 +289,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.aviation_2027_abstract.compare_models", sys.argv[1:], REPOSITORY)

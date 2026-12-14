@@ -5,8 +5,7 @@ Benchmark isolated lateral-solver timings.
 Measures warm-path latency of `catch_up_projection_interval_with_turns` across a few
 representative scenarios and a random mixed-turn sweep.
 
-Run with:
-    uv run --locked python -m scripts.benchmark_relevant_aircraft --random-cases 5000
+Run with ``uv run -m scripts.benchmark_relevant_aircraft --random-cases 5000``.
 """
 
 from __future__ import annotations
@@ -14,7 +13,9 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import statistics
+import sys
 import time
 import typing
 
@@ -24,6 +25,7 @@ from geometric_safety import relevant_aircraft as ra
 from geometric_safety.util import NMI_TO_M
 from paper.evaluation import fixed_time_benchmark_inputs
 from paper.instrumentation import copy_python_function, counted_turn_solver
+from paper.isolated_worker import run_isolated
 from scripts.demo_utils import local_xy_to_latlon
 
 
@@ -287,4 +289,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("scripts.benchmark_relevant_aircraft", sys.argv[1:], Path(__file__).resolve().parents[1])

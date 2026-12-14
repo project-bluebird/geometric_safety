@@ -10,9 +10,7 @@ import os
 from pathlib import Path
 import platform
 import random
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
 
 import numpy as np
@@ -28,6 +26,7 @@ from paper.benchmark_contracts import (
     parse_list,
     string,
 )
+from paper.isolated_worker import run_isolated
 from paper.run_heading_study import StudyCase, heading_motion, load_protocol
 
 
@@ -253,21 +252,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--cold", action="store_true")
-    parser.add_argument("--cold-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.cold:
-        with TemporaryDirectory(prefix="heading-study-cold-") as cache:
-            environment = os.environ.copy()
-            environment["NUMBA_CACHE_DIR"] = cache
-            subprocess.run(
-                [sys.executable, "-m", "paper.measure_heading_study", str(args.directory.resolve()), "--cold-worker"],
-                cwd=Path(__file__).resolve().parents[1],
-                env=environment,
-                check=True,
-            )
-    else:
-        measure(args.directory, args.cold_worker)
+    measure(args.directory, args.cold)
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.measure_heading_study", sys.argv[1:], Path(__file__).resolve().parents[1])

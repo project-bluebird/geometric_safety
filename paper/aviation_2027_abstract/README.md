@@ -45,7 +45,7 @@ Figure code and figure data are not part of this folder.
 
 ## Reproduction
 
-From the repository root, use Python 3.13 and uv to replay all 873 library calls against the saved decisions and print the counts.
+From the repository root, use Python 3.13 and uv to replay all 873 library calls against the saved decisions and print the counts. The comparison, summary and timing commands each start a worker with fresh Python and Numba caches. The worker checks the source hashes before and after the run.
 
 ```bash
 uv sync --locked
@@ -63,7 +63,7 @@ uv run --locked python -m paper.aviation_2027_abstract.summarise_results --run-d
 
 `compare_models` uses four workers to check the constant-speed models for the 621 initial queries and evaluate the 196 wider turns with doubled bounds. It carries forward the initial varying-speed decisions. When the comparison completes, it records hashes of the sources, inputs and both generated tables in `comparison-manifest.json`.
 
-The summary verifies those hashes and compares the new results with the archive by geometry, speed bounds and turn. With `--verify-reference` it also recomputes all 873 varying-speed classifications at 80 and 120 decimal digits, including the 56 wider turns with base bounds. You can use that flag without `--run-dir` to check just the saved queries.
+The summary verifies those hashes and compares the new results with the archive by geometry, speed bounds and turn. With `--verify-reference` it also recomputes all 873 varying-speed classifications at 80 and 120 decimal digits, including the 56 wider turns with base bounds. Omitting `--run-dir` limits this check to the saved queries.
 
 To time the current library on the 69 saved heading sets, run the following on Linux. Choose a new file for each measurement.
 

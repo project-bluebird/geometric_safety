@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import random
 import statistics
+import sys
 import time
 from typing import TypedDict
 
@@ -23,8 +24,10 @@ from paper.aviation_2027_abstract.compare_models import (
     geometry,
     heading,
     query_from,
+    study_hashes,
 )
 from paper.benchmark_contracts import module_hashes
+from paper.isolated_worker import run_isolated
 
 type Prepared = tuple[tuple[float, float], HeadingMotion, HeadingMotion, float, float]
 type SetKey = tuple[Geometry, int]
@@ -57,10 +60,7 @@ def main() -> None:
     if output.exists():
         parser.error(f"Output already exists at {output}")
     package = Path(geometric_safety.__file__).resolve().parent
-    expected_package = REPOSITORY / "geometric_safety"
-    if package != expected_package:
-        raise RuntimeError("Run the study against the package in this checkout")
-    source_hashes = module_hashes(package)
+    sources = study_hashes()["sources"]
     available = os.sched_getaffinity(0)
     cpu = 2 if 2 in available else min(available)
     os.sched_setaffinity(0, {cpu})
@@ -120,8 +120,8 @@ def main() -> None:
         }
         for key, values in sorted(samples.items())
     ]
-    if module_hashes(package) != source_hashes:
-        raise RuntimeError("Library sources changed during the timing run")
+    if study_hashes()["sources"] != sources:
+        raise RuntimeError("Library, study sources or inputs changed during the timing run")
     medians = [row["median_elapsed_ms"] for row in timings]
     summary = {
         "min_median_ms": min(medians),
@@ -143,7 +143,8 @@ def main() -> None:
         "cpu_affinity": sorted(os.sched_getaffinity(0)),
         "load_before": load_before,
         "load_after": os.getloadavg(),
-        "package_sha256": source_hashes,
+        "package_sha256": module_hashes(package),
+        "study_sha256": sources,
         "summary": summary,
         "timings": timings,
     }
@@ -153,4 +154,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.aviation_2027_abstract.measure_timings", sys.argv[1:], REPOSITORY)
