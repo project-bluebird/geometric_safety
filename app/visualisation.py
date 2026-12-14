@@ -32,7 +32,8 @@ from geometric_safety.util import (
     shortest_turn_parameters,
 )
 from geometric_safety.vertical import _time_to_selected_s, _vertical_band_at_time_fl, vertical_band_gap_fl
-from scripts.demo_utils import TURN_DEMO_SCENARIOS, local_xy_to_latlon, sample_trajectory_xy
+from scripts.demo_utils import sample_trajectory_xy
+from scripts.scenarios import TURN_DEMO_SCENARIOS, local_xy_to_latlon
 
 Status = Literal["certified_safe", "unresolved", "unsupported"]
 Point = tuple[float, float]

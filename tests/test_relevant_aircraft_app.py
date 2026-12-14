@@ -62,7 +62,8 @@ def test_page_refreshes_changed_assets(tmp_path: Path, filename: str) -> None:
     root = Path(__file__).resolve().parents[1]
     shutil.copytree(root / "app", tmp_path / "app")
     (tmp_path / "scripts").mkdir()
-    shutil.copy2(root / "scripts/demo_utils.py", tmp_path / "scripts")
+    for module in ("demo_utils.py", "scenarios.py"):
+        shutil.copy2(root / "scripts" / module, tmp_path / "scripts")
     script = textwrap.dedent("""
         from pathlib import Path
         import re

@@ -25,6 +25,7 @@ from geometric_safety.util import KT_TO_MPS
 from paper.benchmark_contracts import (
     TimingRequest,
     WorkerRole,
+    finite_number,
     list_value,
     module_hashes,
     object_json,
@@ -563,6 +564,30 @@ def archived_heading_package(tmp_path: Path) -> Path:
     assert not (source / "geometric_safety" / "_instrumentation.py").exists()
     assert (source / "geometric_safety" / "heading.py").is_file()
     return source
+
+
+def test_clearance_grid_uses_the_selected_archived_package(tmp_path: Path, archived_heading_package: Path) -> None:
+    output = tmp_path / "grid.json"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "paper.render_clearance_grid_figure",
+            "--library-root",
+            str(archived_heading_package),
+            "--grid-density",
+            "3",
+            "--source-json",
+            str(output),
+            "--write-source-json",
+            "--skip-render",
+        ],
+        check=True,
+    )
+    grid = object_json(output.read_text())
+    assert grid["turn_preset_id"] == "single_turn_dodge"
+    assert grid["grid_density"] == 3
+    assert 0 < finite_number(object_value(grid["stats"])["safe_percentage"]) < 100
 
 
 def test_parity_evaluates_an_archived_package_without_instrumentation(

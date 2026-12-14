@@ -17,7 +17,8 @@ from geometric_safety import relevant_aircraft as ra
 from geometric_safety._motion import displacement_basis, motion_from_knots, prepare_turn
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M
 from paper.instrumentation import counted_turn_solver
-from scripts.demo_utils import envelope_distance_curve, local_xy_to_latlon
+from scripts.demo_utils import envelope_distance_curve
+from scripts.scenarios import local_xy_to_latlon
 
 DEFAULT_REF_LAT = 51.0
 DEFAULT_REF_LON = -1.0

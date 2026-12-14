@@ -26,7 +26,7 @@ from geometric_safety.util import NMI_TO_M
 from paper.evaluation import fixed_time_benchmark_inputs
 from paper.instrumentation import copy_python_function, counted_turn_solver
 from paper.isolated_worker import run_isolated
-from scripts.demo_utils import local_xy_to_latlon
+from scripts.scenarios import local_xy_to_latlon
 
 
 @dataclass(frozen=True)

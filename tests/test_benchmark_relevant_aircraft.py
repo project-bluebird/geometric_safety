@@ -13,7 +13,7 @@ from scripts.benchmark_relevant_aircraft import (
     count_fixed_time_evals,
     run_turn_aware,
 )
-from scripts.demo_utils import local_xy_to_latlon
+from scripts.scenarios import local_xy_to_latlon
 
 
 @pytest.mark.parametrize(

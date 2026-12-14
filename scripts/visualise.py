@@ -29,15 +29,14 @@ from geometric_safety.util import (
     speed_bounds_mps,
 )
 from scripts.demo_utils import (
-    TURN_DEMO_SCENARIOS,
     corridor_polygon,
     envelope_distance_curve,
     heading_summary,
-    local_xy_to_latlon,
     sample_trajectory_xy,
     speed_segment_at_time,
     turn_duration_s,
 )
+from scripts.scenarios import TURN_DEMO_SCENARIOS, local_xy_to_latlon
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
