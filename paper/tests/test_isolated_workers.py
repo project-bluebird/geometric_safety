@@ -20,6 +20,7 @@ import venv
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety.util import KT_TO_MPS
 from paper.benchmark_contracts import (
     TimingRequest,
     WorkerRole,
@@ -99,7 +100,7 @@ def _directional_inputs(path: Path) -> Path:
             0.0,
             0.0,
             math.nextafter(180.0, 0.0),
-            100.0 / ra.KT_TO_MPS,
+            100.0 / KT_TO_MPS,
             3.0,
             0.0,
             0.0,

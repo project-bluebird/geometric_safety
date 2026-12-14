@@ -8,6 +8,8 @@ import pytest
 from scipy.integrate import quad
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._deviation import _turn_execution_envelope_m, _turn_speed_schedule_envelope_m
+from geometric_safety._intervals import _relative_speed_mps
 from geometric_safety._motion import Motion, heading_at_time_deg, prepare_turn
 from geometric_safety.util import KT_TO_MPS
 
@@ -65,15 +67,12 @@ def test_basis_matches_independent_quadrature(heading: float, angle: float, rate
 
 def test_small_turn_heading_and_envelopes_remain_active() -> None:
     assert heading_at_time_deg(prepare_turn(-0.5, 0.0, 1.5), 0.1) == pytest.approx(-0.35)
-    assert ra._turn_execution_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 1.0, 0.1) > 0
+    assert _turn_execution_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 1.0, 0.1) > 0
     assert (
-        ra._turn_speed_schedule_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 10.0 * KT_TO_MPS)
-        > 0
+        _turn_speed_schedule_envelope_m(Motion(prepare_turn(-0.5, 0.0, 1.5), 140.0, 160.0), 1.0, 10.0 * KT_TO_MPS) > 0
     )
     assert (
-        ra._turn_speed_schedule_envelope_m(
-            Motion(prepare_turn(89.0, 91.0, 1e-8), 140.0, 160.0), 600.0, 10.0 * KT_TO_MPS
-        )
+        _turn_speed_schedule_envelope_m(Motion(prepare_turn(89.0, 91.0, 1e-8), 140.0, 160.0), 600.0, 10.0 * KT_TO_MPS)
         > 0
     )
 
@@ -93,4 +92,4 @@ def test_exactly_straight_motion_still_delegates() -> None:
 def test_nearly_parallel_relative_speed_does_not_cancel() -> None:
     angle_deg = 1e-8
     expected = 300.0 * math.sin(math.radians(angle_deg) / 2)
-    assert ra._relative_speed_mps(150.0, 150.0, angle_deg) == pytest.approx(expected, rel=1e-12)
+    assert _relative_speed_mps(150.0, 150.0, angle_deg) == pytest.approx(expected, rel=1e-12)

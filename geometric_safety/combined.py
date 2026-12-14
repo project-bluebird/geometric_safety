@@ -7,6 +7,7 @@ from numbers import Integral
 import numba
 import numpy as np
 
+from geometric_safety._deviation import _prepare_deviation_bounds
 from geometric_safety.heading import (
     HeadingAssuranceResult,
     HeadingMotion,
@@ -20,7 +21,6 @@ from geometric_safety.relevant_aircraft import (
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
     _geometry_within_numerical_domain,
     _lateral_parameters_within_numerical_range,
-    _prepare_deviation_bounds,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
 )

@@ -1,155 +1,47 @@
-"""Continuous-time lateral separation under bounded speed uncertainty.
+"""Continuous-time lateral separation for straight flight and fixed-rate turns.
 
-The straight-heading solver projects onto one displacement hull over the full
-horizon. The turn-aware solver constructs fixed-time relative-position hulls and
-certifies the intervals between samples. Each aircraft may make one fixed-rate
-shortest turn, then continue on its target heading. These low-level functions use
-constant speeds during turns; the heading interface adds envelopes for bounded
-speed variation. See docs/motion-models.md for interface assumptions and limits.
+Straight flight needs one projection onto the full displacement hull. During
+turns the solver constructs relative-position hulls at selected times and
+bounds the distance between samples. The heading interface also allows speed
+to vary throughout the manoeuvre.
 
-The derivation below uses exact real arithmetic. The implementation uses floating
-point and a comparison margin, TURN_CERT_FP_GUARD_M. That margin is not a proved
-error bound for the complete calculation. A False result can mean a separation
-loss or an interval that could not be certified; it does not establish a conflict.
-
-Straight-heading geometry
--------------------------
-In local east/north coordinates, let r_0 = p_A(0) - p_B(0), with speeds in closed
-intervals [s_A^-, s_A^+] and [s_B^-, s_B^+]. For fixed unit headings u_A and u_B,
-
-    r(t) = r_0 + t (s_A u_A - s_B u_B).
-
-The relative-velocity set is the affine image of the speed rectangle:
-
-    V = {s_A u_A - s_B u_B : s_A in [s_A^-, s_A^+], s_B in [s_B^-, s_B^+]}.
-
-Its four speed-corner velocities v_i determine the full displacement set:
-
-    S(T) = {t v : t in [0, T], v in V} = conv({0} union {T v_i}).
-
-Convexity of V gives the second equality. Projecting -r_0 onto S(T) therefore
-finds the worst-case separation over every admissible speed pair and time:
-
-    d_* = min_{d in S(T)} ||r_0 + d||.
-
-The same reachable set covers measurable time-varying speeds within the fixed
-bounds: at each time, their average speeds lie in those intervals. The helper
-_closest_time_from_projection recovers a time from the displacement geometry
-when that recovery is numerically available.
-
-One fixed-rate turn, then straight
----------------------------------
-For initial heading h_0, target h_T and nonzero rate magnitude omega, the turn
-lasts tau = |Delta h| / omega. The shortest signed heading change determines its
-direction. Equal headings give straight flight regardless of the supplied rate;
-a nonzero heading change requires a nonzero rate.
-
-With u(h) = (sin h, cos h), position at a fixed speed s is
-
-    p(t; s) = p(0) + s b(t),
-    b(t) = integral_0^t u(h(xi)) d xi.
-
-The heading changes linearly during the turn and stays fixed afterwards.
-_motion.displacement_basis integrates the rotating unit vector analytically,
-then adds (t - tau) u(h_T) after the turn. Position is affine in speed, so the
-relative-position set at a chosen time is
-
-    R(t) = r_0 + {s_A b_A(t) - s_B b_B(t)
-                 : s_A in [s_A^-, s_A^+], s_B in [s_B^-, s_B^+]}.
-
-This is a point, segment or parallelogram described by four speed corners.
-Projecting the origin onto it gives d(t) = dist(0, R(t)). Continuous-time
-certification must then bound d_* = min_{t in [0, T]} d(t).
-
-Interval certificates
----------------------
-Each corner trajectory has velocity s_A u_A(t) - s_B u_B(t). A valid Lipschitz
-constant for d(t) on I = [t_0, t_1] is
-
-    L_I = sup_{t in I} max_i ||s_A u_A(t) - s_B u_B(t)||.
-
-The hull cannot move faster in Hausdorff distance than its fastest corner, and
-distance to a set is 1-Lipschitz in that distance. The global bound
-s_A^+ + s_B^+ is also valid and remains available for scalar ablations.
-
-For a speed-corner pair and relative heading delta(t),
-
-    ||s_A u_A(t) - s_B u_B(t)||^2
-        = s_A^2 + s_B^2 - 2 s_A s_B cos(delta(t)).
-
-Between turn-completion events delta(t) is linear. Its maximum relative speed
-occurs at an endpoint or an anti-parallel crossing, delta(t) = (2k + 1) pi.
-_interval_local_lipschitz_mps checks these candidates on each piece.
-
-Given endpoint distances d_0 and d_1, every time in the interval satisfies
-
-    d(t) >= (d_0 + d_1 - L_I (t_1 - t_0)) / 2.
-
-If this lower bound reaches the required separation, it certifies the interval.
-Otherwise the solver tests fixed separating directions obtained from the endpoint
-hulls and their combined hull. For each speed corner, its projection q(t) obeys
-
-    q(t) >= max(q(t_0) + m (t - t_0), q(t_1) - M (t_1 - t)),
-
-where m and M bound its projected velocity. The minimum over all four corners
-also bounds every convex combination. A direction whose bound reaches the
-threshold therefore certifies the entire reachable hull over the interval.
-_directional_lower_bound_from_samples reuses the cached endpoint geometry.
-
-The search starts with [0, T]. When neither certificate succeeds, it samples the
-midpoint and subdivides. A sampled distance below the threshold rejects the
-query immediately. At the stopping width the heading interface allows a
-limited number of additional splits across the whole query. An interval
-that remains uncertified prevents acceptance. Deviation envelopes use
-their right-endpoint values to cover the whole interval.
-
-Numerical geometry and diagnostics
-----------------------------------
-_speed_rectangle_corner_points constructs the shared affine geometry. Both
-convex_hull and its small_convex_hull alias use the same monotone-chain builder
-with filtered orientation predicates and exact expansion arithmetic for uncertain
-signs. If an orientation cannot be resolved, the builder returns an enclosing
-rectangle. Its distance can underestimate the true hull distance, preserving the
-conservative direction of the geometric check.
-
-In turning cases, min_distance_m and closest_time_s describe a sampled minimum
-or an interval bound encountered during certification, not necessarily the global
-closest approach. Unavailable times are NaN. The straight result can also carry a
-conservative distance after the enclosing-rectangle fallback. Callers requiring
-explicit diagnostic kinds should use the heading interface.
+See docs/motion-models.md for the derivations and numerical limits. A failed
+check can mean either a loss of separation or an inconclusive bound. Use
+the heading interface to distinguish the different distance diagnostics.
 """
 
 import math
-from typing import NamedTuple, TypedDict
+from typing import TypedDict
 
 import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from geometric_safety._deviation import NO_DEVIATION, DeviationBounds, _deviation_envelope_m, _prepare_deviation_bounds
+from geometric_safety._intervals import (
+    _directional_lower_bound_from_samples,
+    _interval_distance_lower_bound,
+    _interval_local_lipschitz_mps,
+)
 from geometric_safety._motion import (
     Motion,
     displacement_basis,
-    heading_at_time_deg,
-    heading_range_rad,
     motion_from_knots,
     motion_from_mps,
     prepare_turn,
 )
 from geometric_safety._numeric import _difference_of_products
 from geometric_safety.util import (
-    DEG_TO_RAD,
-    KT_TO_MPS,
     _project_point_on_convex_polygon,
     closest_point_on_convex_polygon,
-    convex_hull,
     heading_to_unit_vector,
     latlon_to_local_xy,
     small_convex_hull,
     speed_bounds_mps,
 )
 
-# The knot-based solver stops subdividing at this width. The heading
-# interface shares a limited number of finer splits across the query.
+# The nominal-speed functions stop subdividing at this interval width.
+# The heading interface allows a limited number of finer subdivisions.
 TURN_TIME_CERT_MIN_INTERVAL_S = 3.0
 
 # Extra numerical margin on lateral certification comparisons. This is a precaution,
@@ -213,11 +105,7 @@ def _record_solver_diagnostic(
 # bound `a_max + b_max` for comparison or debugging.
 TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT = True
 
-# Optional robustness assumption for the turn-aware solver: during an active turn, an
-# aircraft may vary its instantaneous speed within `nominal +/- this value` even though
-# the core reachable-set model still uses one constant speed over the horizon. The code
-# converts this to a conservative additive separation buffer and keeps it disabled by
-# default.
+# Maximum speed change during a turn relative to the speed flown outside it.
 TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT = 0.0
 
 
@@ -286,9 +174,9 @@ def _closest_time_from_projection(closest_vec: NDArray[np.float64], hull: NDArra
 
     Parameters
     ----------
-    closest_vec : np.ndarray
+    closest_vec : NDArray[np.float64]
         A point in the reachable displacement set (on or inside the hull).
-    hull : np.ndarray
+    hull : NDArray[np.float64]
         Convex hull vertices of the reachable set.
     T : float
         Projection horizon in seconds.
@@ -439,31 +327,31 @@ def compute_relative_velocity_hull(
     b_speed_kt: float,
     speed_diff_kt: float,
     projection_time_s: float,
-) -> np.ndarray:
-    """
-    Build the straight-line reachable relative-displacement hull over the projection window.
+) -> NDArray[np.float64]:
+    """Build a relative-displacement hull for fixed headings.
 
     Parameters
     ----------
-    a_heading / b_heading: float
-        Headings of aircraft A and B in degrees.
-    a_speed_kt / b_speed_kt: float
+    a_heading, b_heading : float
+        Headings in degrees clockwise from north.
+    a_speed_kt, b_speed_kt : float
         Nominal speeds in knots.
-    speed_diff_kt: float
-        Symmetric speed uncertainty used for both aircraft.
-    projection_time_s: float
+    speed_diff_kt : float
+        Symmetric speed allowance in knots for each aircraft.
+    projection_time_s : float
         Projection horizon in seconds.
 
     Returns
     -------
-    np.ndarray
-        Convex hull vertices spanning all admissible relative displacements in `[0, T]`.
+    numpy.ndarray
+        Hull vertices in metres (east, north), including the origin in
+        the enclosed set. Invalid heading or speed and time inputs give
+        a single row of NaNs.
 
     Notes
     -----
-    The returned hull is `conv({0} U {T v_i})`, not just the outer velocity polygon
-    scaled by `T`. Including the origin makes the hull represent all intermediate times
-    in one object rather than only the exact-time slice at `t = T`.
+    The hull covers every time from zero to the horizon. Recompute it
+    if either heading, either speed interval or the horizon changes.
     """
     if (
         not math.isfinite(a_heading)
@@ -572,53 +460,42 @@ def catch_up_projection_interval(
     separation_threshold_m: float,
     speed_diff_kt: float,
     projection_time_s: float,
-    rel_pos_override: np.ndarray | None = None,
-    velocity_hull: np.ndarray | None = None,
+    rel_pos_override: NDArray[np.floating | np.integer] | None = None,
+    velocity_hull: NDArray[np.float64] | None = None,
 ) -> tuple[bool, float, float]:
-    """
-    Evaluate straight-line horizontal separation over a finite projection horizon.
+    """Check horizontal separation throughout a fixed-heading encounter.
 
     Parameters
     ----------
-    a_lat / a_lon: float
-        Aircraft A latitude/longitude in degrees.
-    a_heading: float
-        Aircraft A heading in degrees.
-    a_speed_kt: float
-        Aircraft A nominal speed in knots.
-    b_lat / b_lon: float
-        Aircraft B latitude/longitude in degrees.
-    b_heading: float
-        Aircraft B heading in degrees.
-    b_speed_kt: float
-        Aircraft B nominal speed in knots.
-    separation_threshold_m: float
-        Required spacing (metres).
-    speed_diff_kt: float
-        Speed uncertainty (knots) applied symmetrically.
-    projection_time_s: float
+    a_lat, a_lon, b_lat, b_lon : float
+        Latitude and longitude of each aircraft in degrees.
+    a_heading, b_heading : float
+        Headings in degrees clockwise from north.
+    a_speed_kt, b_speed_kt : float
+        Nominal speeds in knots.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    speed_diff_kt : float
+        Symmetric speed allowance in knots for each aircraft.
+    projection_time_s : float
         Projection horizon in seconds.
-    rel_pos_override: np.ndarray | None
+    rel_pos_override : numpy.ndarray, optional
         A minus B in metres (east, north). Overrides the geographic positions.
-    velocity_hull: np.ndarray | None
-        Relative-displacement hull in metres from compute_relative_velocity_hull.
-        It must cover the same headings, speed bounds and horizon, including
-        the origin. The solver uses it without checking those inputs match.
+    velocity_hull : numpy.ndarray, optional
+        Relative displacements in metres from ``compute_relative_velocity_hull``.
+        The solver relies on the caller to supply the matching hull.
 
     Returns
     -------
-    tuple[bool, float, float]
-        `(is_separated, min_distance_m, closest_time_s)`. Unsupported numerical
-        geometry or unverified closest-time reconstruction returns `(False, NaN, NaN)`.
-        The time refers to closest approach on the computed hull. Separation
-        can be lost earlier. The numerical rectangle fallback can give a
-        conservative distance that no admissible trajectory attains.
-
-    Notes
-    -----
-    This is the exact fixed-heading method described in the module docstring. The whole
-    speed-and-time envelope is reduced to one convex reachable-displacement hull, and
-    the result follows from projecting `-rel_pos0` onto that hull.
+    is_separated : bool
+        Whether the computed lower bound meets the guarded threshold.
+    min_distance_m : float
+        Minimum distance to the displacement hull in metres. A numerical
+        fallback can give a conservative distance that no trajectory attains.
+    closest_time_s : float
+        Time of closest approach on the computed hull. Separation can
+        be lost earlier. Outside the supported range or when the time
+        cannot be verified, the result is (False, NaN, NaN).
     """
     if not math.isfinite(a_heading) or not math.isfinite(b_heading):
         return False, math.nan, math.nan
@@ -660,128 +537,13 @@ def _turn_displacement_basis(
 
 
 @numba.njit(cache=True, fastmath=True)
-def _relative_speed_mps(a_speed_mps: float, b_speed_mps: float, delta_heading_deg: float) -> float:
-    """
-    Return the instantaneous relative speed magnitude for one speed pair.
-
-    If the current headings differ by `delta`, then
-
-        ||s_A u_A - s_B u_B||^2 = s_A^2 + s_B^2 - 2 s_A s_B cos(delta).
-
-    This quantity controls how quickly any one speed-corner trajectory can move inside
-    the turn-aware reachable set.
-    """
-    half_sine = math.sin(0.5 * delta_heading_deg * DEG_TO_RAD)
-    sq = (a_speed_mps - b_speed_mps) ** 2 + 4.0 * a_speed_mps * b_speed_mps * half_sine**2
-    return math.sqrt(max(0.0, sq))
-
-
-@numba.njit(cache=True, fastmath=True)
-def _max_relative_speed_on_linear_heading_interval(
-    a_speed_mps: float,
-    b_speed_mps: float,
-    delta_start_deg: float,
-    delta_end_deg: float,
-) -> float:
-    """
-    Maximise relative speed for one speed-corner pair over a linear heading interval.
-
-    On any interval where both aircraft headings are linear in time, the relative
-    heading is also linear in time. The relative speed depends only on `cos(delta)`, so
-    the maximum over the interval occurs either:
-
-    - at one endpoint, or
-    - at an internal anti-parallel crossing `delta = (2k + 1) * 180 deg`,
-      where the relative speed is exactly `a_speed_mps + b_speed_mps`.
-    """
-    best = max(
-        _relative_speed_mps(a_speed_mps, b_speed_mps, delta_start_deg),
-        _relative_speed_mps(a_speed_mps, b_speed_mps, delta_end_deg),
-    )
-
-    delta_lo = min(delta_start_deg, delta_end_deg)
-    delta_hi = max(delta_start_deg, delta_end_deg)
-    first_odd_multiple = 180.0 + 360.0 * math.ceil((delta_lo - 180.0) / 360.0)
-
-    if first_odd_multiple <= delta_hi:
-        best = max(best, a_speed_mps + b_speed_mps)
-
-    return best
-
-
-@numba.njit(cache=True, fastmath=True)
-def _interval_local_lipschitz_mps(
-    a: Motion,
-    b: Motion,
-    t0_s: float,
-    t1_s: float,
-    global_lipschitz_mps: float,
-) -> float:
-    """
-    Return the exact interval-local corner-speed supremum used as a Lipschitz constant.
-
-    Motivation
-    ----------
-    A simple valid global bound is `a_max + b_max`, the largest possible closing rate
-    across the whole horizon. That is always safe, but it is often too pessimistic
-    because the two aircraft headings may be far from anti-parallel on most intervals.
-
-    The distance-to-set function is 1-Lipschitz with respect to the Hausdorff motion of
-    the reachable relative-position hull. Each hull corner moves with velocity
-
-        v(t) = s_A u_A(t) - s_B u_B(t),
-
-    so a valid interval-local Lipschitz constant for `d(t)` is
-
-        sup_{t in [t0, t1]} max_corners ||v_corner(t)||.
-
-    Because each heading profile is piecewise linear in time, the relative heading on
-    each subinterval is linear. Therefore the supremum is attained at a subinterval
-    endpoint or at an anti-parallel crossing, which makes the bound quick to compute and
-    straightforward to justify.
-    """
-    if t1_s <= t0_s:
-        return 0.0
-
-    # The two turn completions are the only possible interior breakpoints.
-    # Clip each to the interval and skip duplicates without a time tolerance.
-    first = min(a.turn.duration_s, b.turn.duration_s)
-    last = max(a.turn.duration_s, b.turn.duration_s)
-    best = 0.0
-    left = t0_s
-    delta_left_deg = heading_at_time_deg(a.turn, left) - heading_at_time_deg(b.turn, left)
-    for end in (first, last, t1_s):
-        right = min(end, t1_s)
-        if right <= left:
-            continue
-        delta_right_deg = heading_at_time_deg(a.turn, right) - heading_at_time_deg(b.turn, right)
-        for a_speed_mps in (a.min_mps, a.max_mps):
-            for b_speed_mps in (b.min_mps, b.max_mps):
-                cand = _max_relative_speed_on_linear_heading_interval(
-                    a_speed_mps,
-                    b_speed_mps,
-                    delta_left_deg,
-                    delta_right_deg,
-                )
-                if cand > best:
-                    best = cand
-                    if best >= global_lipschitz_mps:
-                        return global_lipschitz_mps
-        left = right
-        delta_left_deg = delta_right_deg
-
-    return min(best, global_lipschitz_mps)
-
-
-@numba.njit(cache=True, fastmath=True)
 def _relative_position_corners_at_time(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a: Motion,
     b: Motion,
     t_s: float,
-) -> np.ndarray:
-    """
-    Build the four speed corners at a single time `t_s`, retaining their order.
+) -> NDArray[np.float64]:
+    """Build the four speed corners at a single time `t_s`, retaining their order.
 
     With fixed turn-rate profiles, each aircraft position is linear in its constant
     speed. The relative position set is therefore the affine image of a speed rectangle,
@@ -814,7 +576,7 @@ def _relative_position_hull_at_time(
 
 @numba.njit(cache=True, fastmath=True)
 def _sample_relative_hull_at_time(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a: Motion,
     b: Motion,
     t_s: float,
@@ -827,7 +589,7 @@ def _sample_relative_hull_at_time(
 
 @numba.njit(cache=True, fastmath=True)
 def _min_distance_to_relative_hull_at_time(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a_heading0_deg: float,
     a_target_heading_deg: float,
     a_turn_rate_deg_sec: float,
@@ -851,55 +613,8 @@ def _min_distance_to_relative_hull_at_time(
 
 
 @numba.njit(cache=True, fastmath=False)
-def _interval_distance_lower_bound(start_dist_m: float, end_dist_m: float, lipschitz_mps: float, dt_s: float) -> float:
-    """
-    Lower bound the minimum of an L-Lipschitz distance function over an interval.
-
-    If `d(t)` is `L`-Lipschitz on `[t0, t1]`, then the minimum achievable value on the
-    interval is at least `(d(t0) + d(t1) - L * (t1 - t0)) / 2`.
-
-    This is the certificate used by the turn-aware adaptive search: if the bound is
-    still above the separation threshold, the whole interval can be declared safe
-    without any additional sampling inside it.
-    """
-    # Keep the product and subtraction separate so the two compiled entry
-    # points round the reported bound in the same way.
-    return max(0.0, 0.5 * (start_dist_m + end_dist_m - lipschitz_mps * dt_s))
-
-
-@numba.njit(cache=True, fastmath=False)
-def _projected_heading_range(angles: tuple[float, float], normal: NDArray[np.float64]) -> tuple[float, float]:
-    """Extrema of the projected unit velocity over an unwrapped heading range."""
-    lo, hi = angles
-    v0 = normal[0] * math.sin(lo) + normal[1] * math.cos(lo)
-    v1 = normal[0] * math.sin(hi) + normal[1] * math.cos(hi)
-    lower, upper = min(v0, v1), max(v0, v1)
-    phase = math.atan2(normal[0], normal[1])
-    amplitude = math.hypot(normal[0], normal[1])
-    # The prescribed heading is monotone and then constant. Its complete range
-    # includes both endpoints and any stationary projections between them.
-    if phase + 2.0 * math.pi * math.ceil((lo - phase) / (2.0 * math.pi)) <= hi:
-        upper = max(upper, amplitude)
-    minimum_phase = phase + math.pi
-    if minimum_phase + 2.0 * math.pi * math.ceil((lo - minimum_phase) / (2.0 * math.pi)) <= hi:
-        lower = min(lower, -amplitude)
-    return lower, upper
-
-
-@numba.njit(cache=True, fastmath=False)
-def _projected_motion_lower_bound(qa: float, qb: float, lower: float, upper: float, duration: float) -> float:
-    """Minimise the two affine lower bounds obtained from the interval ends."""
-    best = min(max(qa, qb - upper * duration), max(qa + lower * duration, qb))
-    if upper > lower:
-        crossing = (qa - qb + upper * duration) / (upper - lower)
-        if 0.0 < crossing < duration:
-            best = min(best, max(qa + lower * crossing, qb - upper * (duration - crossing)))
-    return best
-
-
-@numba.njit(cache=True, fastmath=False)
 def _interval_directional_lower_bound(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a_heading0_deg: float,
     a_target_heading_deg: float,
     a_turn_rate_deg_sec: float,
@@ -938,211 +653,9 @@ def _interval_directional_lower_bound(
     )
 
 
-@numba.njit(cache=True, fastmath=False)
-def _directional_lower_bound_from_samples(
-    points: np.ndarray,
-    closest_points: np.ndarray,
-    a: Motion,
-    b: Motion,
-    left_s: float,
-    right_s: float,
-    required_m: float,
-    include_hull: bool,
-) -> float:
-    """Evaluate projected-motion bounds using cached endpoint geometry."""
-    angles_a = heading_range_rad(a.turn, left_s, right_s)
-    angles_b = heading_range_rad(b.turn, left_s, right_s)
-    best = 0.0
-    for index in range(3 if include_hull else 2):
-        if index < 2:
-            closest = closest_points[index]
-        else:
-            closest, _ = closest_point_on_convex_polygon(np.zeros(2), convex_hull(points.reshape((8, 2))))
-        length = math.hypot(closest[0], closest[1])
-        if length == 0.0:
-            continue
-        normal = closest / length
-        al, au = _projected_heading_range(angles_a, normal)
-        bl, bu = _projected_heading_range(angles_b, normal)
-        directional = math.inf
-        for corner in range(4):
-            # Match _speed_rectangle_corner_points: (min,min), (max,min),
-            # (max,max), (min,max). Hull construction must not reorder these samples.
-            sa = a.max_mps if corner == 1 or corner == 2 else a.min_mps
-            sb = b.max_mps if corner >= 2 else b.min_mps
-            qa = points[0, corner, 0] * normal[0] + points[0, corner, 1] * normal[1]
-            qb = points[1, corner, 0] * normal[0] + points[1, corner, 1] * normal[1]
-            directional = min(
-                directional,
-                _projected_motion_lower_bound(
-                    qa,
-                    qb,
-                    sa * al - sb * bu,
-                    sa * au - sb * bl,
-                    right_s - left_s,
-                ),
-            )
-        best = max(best, directional)
-        if best >= required_m:
-            break
-    return best
-
-
-@numba.njit(cache=True, fastmath=True)
-def _turn_speed_schedule_envelope_m(
-    motion: Motion,
-    t_s: float,
-    delta_mps: float,
-) -> float:
-    """
-    Return the one-aircraft deviation envelope for bounded in-turn speed variation.
-
-    The perturbed class holds the realised constant speed everywhere except during the
-    active turn, where the instantaneous speed may follow any measurable speed profile inside
-    `[s - delta, s + delta]` intersected with the admissible interval. The intersection
-    is essential: excursions beyond the admissible interval cannot be absorbed along
-    track and admit no envelope of this shape.
-
-    For an instructed sweep `|dH| <= pi/2` the proven envelope is
-
-        delta * t_active * (1 - cos(theta_a)) / theta_a,
-
-    which never exceeds the coarser `delta * t_active * sin(theta_a / 2)`
-    bound and is approached by extreme speed profiles in the long-horizon limit. For
-    larger instructed sweeps the unconditional fallback
-
-        min(2 * delta, width) * 4 * t_active * (1 - cos(theta_a / 2)) / theta_a
-
-    applies, where `width` is the admissible interval width. The form is selected
-    once per aircraft from the TOTAL instructed sweep, not from the sweep completed
-    by the query time: a per-time switch could step downward at the pi/2 crossing
-    when `width < ~0.854 * delta`, breaking the nondecreasing-envelope hypothesis
-    of the inflated interval certificate. Each form on its own is nondecreasing in
-    `t_s` (it grows with the completed sweep and freezes at turn completion), so
-    the per-aircraft selection keeps the total envelope monotone.
-    """
-    if t_s <= 0.0 or delta_mps <= 0.0:
-        return 0.0
-
-    turn_angle_deg = abs(motion.turn.angle_deg)
-    if turn_angle_deg == 0.0:
-        return 0.0
-
-    active_turn_time_s = min(t_s, motion.turn.duration_s)
-    sweep_rad = abs(motion.turn.rate_rad_s) * active_turn_time_s
-    if active_turn_time_s <= 0.0 or sweep_rad == 0.0:
-        return 0.0
-
-    if turn_angle_deg <= 90.0:
-        return delta_mps * active_turn_time_s * 2.0 * math.sin(0.5 * sweep_rad) ** 2 / sweep_rad
-
-    width_mps = max(motion.max_mps - motion.min_mps, 0.0)
-    amplitude_mps = min(2.0 * delta_mps, width_mps)
-    return amplitude_mps * 8.0 * active_turn_time_s * math.sin(0.25 * sweep_rad) ** 2 / sweep_rad
-
-
-@numba.njit(cache=True, fastmath=True)
-def _turn_execution_envelope_m(
-    motion: Motion,
-    t_s: float,
-    turn_delay_max_s: float,
-    turn_rate_error_max: float,
-) -> float:
-    """
-    Return the one-aircraft deviation envelope for bounded turn execution error.
-
-    The perturbed class delays turn initiation by up to `turn_delay_max_s` seconds and
-    scales the turn rate by `(1 + e)` with `|e| <= turn_rate_error_max < 1`, ending at
-    the instructed absolute target heading. The envelope bounds the integrated
-    direction error using the maximum speed. With E = turn_rate_error_max,
-
-        s_max * [ min(|omega| t_d, |dH|) * min(t, tau + t_d)
-                  + E * |dH| * min(t, tau / (1 - E)) ].
-
-    See docs/motion-models.md for how this combines with in-turn speed variation.
-    """
-    if t_s <= 0.0 or (turn_delay_max_s <= 0.0 and turn_rate_error_max <= 0.0):
-        return 0.0
-
-    turn_angle_deg = abs(motion.turn.angle_deg)
-    if turn_angle_deg == 0.0:
-        return 0.0
-
-    omega_rad_s = abs(motion.turn.rate_rad_s)
-    turn_angle_rad = turn_angle_deg * DEG_TO_RAD
-
-    phi_delay = 0.0
-    if turn_delay_max_s > 0.0:
-        heading_gap_rad = min(omega_rad_s * turn_delay_max_s, turn_angle_rad)
-        phi_delay = heading_gap_rad * min(t_s, motion.turn.duration_s + turn_delay_max_s)
-
-    phi_rate = 0.0
-    if 0.0 < turn_rate_error_max < 1.0:
-        phi_rate = turn_rate_error_max * turn_angle_rad * min(t_s, motion.turn.duration_s / (1.0 - turn_rate_error_max))
-
-    return motion.max_mps * (phi_delay + phi_rate)
-
-
-class DeviationBounds(NamedTuple):
-    """Additional errors applied to the pair's constant-speed hull."""
-
-    eta_const_m: float
-    eta_rate_mps: float
-    schedule_mps: float
-    delay_s: float
-    rate_error: float
-
-
-NO_DEVIATION = DeviationBounds(0.0, 0.0, 0.0, 0.0, 0.0)
-
-
-@numba.njit(cache=True, fastmath=True)
-def _deviation_envelope_m(t_s: float, a: Motion, b: Motion, bounds: DeviationBounds) -> float:
-    """
-    Return the total deviation envelope eta(t) for the configured perturbation classes.
-
-    `eta_const_m` covers constant offsets such as relative-position estimation error.
-    A differential wind bound contributes its magnitude to `eta_rate_mps`.
-    A direction error bounded by `eps_i` radians throughout the motion contributes
-    `s_i_max * eps_i` per aircraft. The remaining terms are the closed-form in-turn
-    schedule and turn-execution envelopes. The total is nondecreasing in `t_s`, which
-    the inflated interval certificate relies on.
-    """
-    eta_m = bounds.eta_const_m + bounds.eta_rate_mps * max(t_s, 0.0)
-    eta_m += _turn_speed_schedule_envelope_m(a, t_s, bounds.schedule_mps)
-    eta_m += _turn_speed_schedule_envelope_m(b, t_s, bounds.schedule_mps)
-    eta_m += _turn_execution_envelope_m(a, t_s, bounds.delay_s, bounds.rate_error)
-    eta_m += _turn_execution_envelope_m(b, t_s, bounds.delay_s, bounds.rate_error)
-    return eta_m
-
-
-@numba.njit(cache=True, fastmath=False)
-def _prepare_deviation_bounds(
-    eta_const_m: float,
-    eta_rate_mps: float,
-    turn_speed_schedule_uncertainty_kt: float,
-    turn_delay_max_s: float,
-    turn_rate_error_max: float,
-) -> DeviationBounds:
-    """Check bounds before fast arithmetic and convert the schedule allowance to m/s."""
-    # Cast before mixing integer, float32 and float64 inputs. Validate the
-    # schedule in the units supplied by the caller.
-    offset = np.float64(eta_const_m)
-    rate = np.float64(eta_rate_mps)
-    schedule = np.float64(turn_speed_schedule_uncertainty_kt)
-    delay = np.float64(turn_delay_max_s)
-    error = np.float64(turn_rate_error_max)
-    for value in (offset, rate, schedule, delay, error):
-        if not math.isfinite(value) or value < 0.0:
-            raise ValueError("Deviation envelope bounds must be finite and nonnegative")
-    if error >= 1.0:
-        raise ValueError("The turn-rate envelope fraction must be less than one")
-    return DeviationBounds(offset, rate, schedule * KT_TO_MPS, delay, error)
-
-
 @numba.njit(cache=True, fastmath=True)
 def _catch_up_projection_interval_with_turns_local(
-    rel_pos0: np.ndarray,
+    rel_pos0: NDArray[np.float64],
     a_heading0_deg: float,
     a_target_heading_deg: float,
     a_speed_kt: float,
@@ -1164,10 +677,10 @@ def _catch_up_projection_interval_with_turns_local(
     directional_mode: int = 2,
     diagnostic_out: NDArray[np.float64] | None = None,
 ) -> tuple[bool, float, float]:
-    """Local solver; directional_mode 0 retains the scalar reference path.
+    """Check a pair in local coordinates.
 
-    Mode 1 adds endpoint directions; mode 2 also tests the combined hull.
-    These private switches support matched verification and timing.
+    For verification and timing, directional_mode selects the scalar bound
+    alone (0), adds endpoint directions (1) or also tests the combined hull (2).
     diagnostic_out optionally receives [kind, left_s, right_s]. Codes distinguish
     a straight minimum, a sampled minimum, an interval bound and unavailable
     diagnostics. The legacy return tuple remains unchanged.
@@ -1316,8 +829,8 @@ def _solve_turns(
     closest_stack[0, 1] = end_closest
     top = 1
 
-    # If we fail to certify a tiny interval, report the most critical lower bound we saw
-    # rather than an arbitrary large sampled distance.
+    # If subdivision stops before separation is confirmed, report the
+    # smallest interval bound. The sample distances may all be much larger.
     most_critical_lower_bound_m = initial_lower_bound_m
     most_critical_time_s = 0.5 * projection_time_s
     most_critical_left_s = 0.0
@@ -1460,28 +973,16 @@ def catch_up_projection_interval_with_turns(
     turn_delay_max_s: float = 0.0,
     turn_rate_error_max: float = 0.0,
 ) -> tuple[bool, float, float]:
-    """
-    Evaluate horizontal separation when one or both aircraft may execute one turn.
+    """Check horizontal separation when each aircraft may execute one turn.
 
-    For turning cases, this function is exact in speed and conservative in time:
-    at each sampled time it computes the exact reachable relative-position hull for
-    the constant-speed envelope, then uses scalar Lipschitz and directional
-    projected-motion bounds to certify intervals as safe. Intervals that cannot be certified at the
-    configured minimum width are treated as unsafe.
-
-    When both target headings equal their initial headings and the constant and
-    linear deviation bounds are zero, it uses the exact straight-line hull calculation.
-    Nonzero deviation bounds retain the interval certificate and sampled diagnostics.
-    A changed target heading
-    requires a nonzero turn rate, however small the instructed turn. Headings and
-    rates must be finite even for unchanged headings; invalid values raise
-    ValueError. Deviation bounds must be finite and nonnegative, and the
-    relative turn-rate error must be strictly less than one.
+    By default each aircraft has a single unknown speed for the whole
+    horizon. The optional allowances cover specific deviations. Use
+    ``HeadingPair`` for speeds varying freely within the declared intervals.
 
     Parameters
     ----------
     a_lat, a_lon : float
-        Aircraft A current position.
+        Aircraft A latitude and longitude in degrees.
     a_heading0_deg : float
         Aircraft A current heading (start of turn, or straight heading).
     a_target_heading_deg : float
@@ -1489,9 +990,9 @@ def catch_up_projection_interval_with_turns(
     a_speed_kt : float
         Aircraft A nominal speed in knots.
     a_turn_rate_deg_sec : float
-        Aircraft A rate of turn in deg/s; 0.0 if straight.
+        Aircraft A turn rate in degrees per second. Use zero for straight flight.
     b_lat, b_lon : float
-        Aircraft B current position.
+        Aircraft B latitude and longitude in degrees.
     b_heading0_deg : float
         Aircraft B current heading.
     b_target_heading_deg : float
@@ -1499,7 +1000,7 @@ def catch_up_projection_interval_with_turns(
     b_speed_kt : float
         Aircraft B nominal speed in knots.
     b_turn_rate_deg_sec : float
-        Aircraft B rate of turn in deg/s; 0.0 if straight.
+        Aircraft B turn rate in degrees per second. Use zero for straight flight.
     separation_threshold_m : float
         Required spacing in metres.
     speed_diff_kt : float
@@ -1531,41 +1032,29 @@ def catch_up_projection_interval_with_turns(
 
     Returns
     -------
-    tuple[bool, float, float]
-        `(is_separated, min_distance_m, closest_time_s)`.
+    is_separated : bool
+        Whether the interval checks cover the whole horizon, including
+        any declared deviations.
+    min_distance_m : float
+        Straight-hull minimum, smallest sampled distance or an interval
+        bound, in metres, before the deviation allowances.
+    closest_time_s : float
+        Time of the straight minimum or sample in seconds. At the subdivision
+        limit an interval bound is paired with the interval midpoint, which
+        need not minimise distance. If the midpoint cannot be represented
+        between consecutive timestamps, the time is NaN.
 
-        For turning cases, `min_distance_m` and `closest_time_s` are informative
-        sampled/certified estimates. The primary contract is the boolean separation
-        result, which is sound with respect to the modelled envelope. If any
-        deviation-envelope parameter is positive, the boolean decision also covers
-        the corresponding bounded perturbation classes, while the distance/time pair
-        remains a raw diagnostic of the constant-speed geometry.
-
-        If timestamp spacing prevents further refinement, the decision is False,
-        the distance is an interval lower bound and the time is unavailable (NaN).
+    Raises
+    ------
+    ValueError
+        If a heading or rate is non-finite, a changed heading has zero
+        turn rate or a deviation bound is invalid.
 
     Notes
     -----
-    The algorithm is:
-
-    1. Evaluate the exact reachable relative-position hull at the interval endpoints.
-    2. Use the endpoint distances and a Lipschitz constant to test whether the whole
-       interval is already certified safe. By default this Lipschitz constant is the
-       exact interval-local supremum of the corner relative speeds; the simpler global
-       bound `a_max + b_max` remains available as an option.
-    3. If needed, test projected-motion bounds along fixed directions from the two
-       endpoint hulls and their combined hull. All speed corners must satisfy the
-       threshold along the same direction throughout the interval.
-    4. If neither bound certifies the interval, split it at its midpoint, evaluate that fixed-time hull
-       exactly, and continue with the two child intervals using an explicit DFS stack.
-    5. Treat any interval at or below `TURN_TIME_CERT_MIN_INTERVAL_S` that still
-       cannot be certified as potentially unsafe.
-
-    So the boolean return value is a certificate about the whole horizon, while the
-    distance/time pair is a compact summary of the most critical sampled or certified
-    point encountered during the search. All deviation envelopes are applied by
-    inflating the threshold per evaluated time, not by changing the reachable-set
-    geometry.
+    The solver bounds each interval using the speed of the hull corners
+    and fixed separating directions. If subdivision reaches the stopping
+    width without certifying the interval, the decision is False.
     """
     rel_pos0 = -latlon_to_local_xy(b_lat, b_lon, ref_lat=a_lat, ref_lon=a_lon)
     return _catch_up_projection_interval_with_turns_local(

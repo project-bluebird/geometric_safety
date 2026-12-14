@@ -32,6 +32,7 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from geometric_safety._deviation import NO_DEVIATION
 from geometric_safety._motion import Motion, motion_from_mps
 from geometric_safety._speed_profiles import certify_speed_profiles
 from geometric_safety.relevant_aircraft import (
@@ -39,7 +40,6 @@ from geometric_safety.relevant_aircraft import (
     DIAGNOSTIC_SAMPLED_MINIMUM,
     DIAGNOSTIC_STRAIGHT_MINIMUM,
     DIAGNOSTIC_UNAVAILABLE,
-    NO_DEVIATION,
     NUMERICAL_SCALAR_LIMIT,
     TURN_TIME_CERT_MIN_INTERVAL_S,
     TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,

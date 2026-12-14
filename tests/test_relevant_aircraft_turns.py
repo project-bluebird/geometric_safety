@@ -15,22 +15,26 @@ import math
 import numpy as np
 import pytest
 
+from geometric_safety._deviation import (
+    DeviationBounds,
+    _deviation_envelope_m,
+    _turn_execution_envelope_m,
+    _turn_speed_schedule_envelope_m,
+)
+from geometric_safety._intervals import (
+    _interval_distance_lower_bound,
+    _interval_local_lipschitz_mps,
+    _relative_speed_mps,
+)
 from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.relevant_aircraft import (
     DIAGNOSTIC_SAMPLED_MINIMUM,
-    DeviationBounds,
     TurnInputs,
     _catch_up_projection_interval_with_turns_local,
     _closest_time_from_projection,
-    _deviation_envelope_m,
-    _interval_distance_lower_bound,
-    _interval_local_lipschitz_mps,
     _relative_position_hull_at_time,
-    _relative_speed_mps,
     _speed_rectangle_corner_points,
     _turn_displacement_basis,
-    _turn_execution_envelope_m,
-    _turn_speed_schedule_envelope_m,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
     compute_relative_velocity_hull,

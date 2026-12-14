@@ -1,4 +1,4 @@
-"""Directional interval certificate for independently bounded speed profiles.
+"""Bound lateral separation when aircraft speeds may vary independently.
 
 For a unit normal n, the minimum relative projection is
 q(n,t) = n.r0 + m_A I_A - w_A J_A - m_B I_B - w_B J_B,
@@ -6,13 +6,14 @@ where I_i integrates n.u_i and J_i integrates its absolute value.
 The speed choices are independent at every time. Thus q bounds every
 admissible relative position without an isotropic speed-profile allowance.
 
-Over a time interval, q' is bounded using the existing projected-heading
-ranges. The existing two-affine-bound calculation then bounds q throughout
-that interval. Candidate directions come from constant-speed geometry and
-perpendiculars to both final tracks. Every candidate uses the same interval
-bound; an imperfect direction can prevent acceptance but cannot justify it.
-The caller applies displacement-error allowances and a numerical margin to
-the required distance, and validates the supported motion and numerical domain.
+Bounds on the projected headings give bounds on q' over a time interval.
+Together with q at each endpoint, these give two linear lower bounds on q.
+The solver tests directions from the constant-speed hulls and directions
+perpendicular to each final track. Each direction supplies a valid bound,
+although some may be too weak to confirm separation.
+
+The heading interface validates the motion and numerical inputs and adds
+the displacement errors and numerical margin to the required separation.
 """
 
 from __future__ import annotations
@@ -24,10 +25,9 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from geometric_safety._intervals import _projected_heading_range, _projected_motion_lower_bound
 from geometric_safety._motion import Motion, heading_range_rad
 from geometric_safety.relevant_aircraft import (
-    _projected_heading_range,
-    _projected_motion_lower_bound,
     _sample_relative_hull_at_time,
 )
 from geometric_safety.util import heading_to_unit_vector

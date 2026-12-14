@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._intervals import _interval_local_lipschitz_mps
 from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.heading import HeadingMotion, certify_heading_separation
+from geometric_safety.util import KT_TO_MPS
 
 
 def _stationary() -> HeadingMotion:
@@ -22,7 +24,7 @@ def _stationary() -> HeadingMotion:
 
 
 def test_distinct_subpicosecond_interval_has_nonzero_lipschitz_bound() -> None:
-    assert ra._interval_local_lipschitz_mps(
+    assert _interval_local_lipschitz_mps(
         Motion(prepare_turn(0.0, 90.0, 9e14), 1e12, 1e12),
         Motion(prepare_turn(0.0, 0.0, 0.0), 0.0, 0.0),
         0.0,
@@ -60,7 +62,7 @@ def test_subpicosecond_midpoint_collision_is_not_certified(interface: bool) -> N
             np.array(position),
             0.0,
             90.0,
-            speed / ra.KT_TO_MPS,
+            speed / KT_TO_MPS,
             rate,
             0.0,
             0.0,
@@ -93,7 +95,7 @@ def test_directional_guard_loss_is_outside_supported_domain() -> None:
             np.array(position),
             a.heading0_deg,
             a.target_heading_deg,
-            300.0 / ra.KT_TO_MPS,
+            300.0 / KT_TO_MPS,
             1.0,
             0.0,
             0.0,
@@ -210,7 +212,7 @@ def test_core_domain_refusal_has_unavailable_diagnostics(envelope: bool) -> None
         np.array([math.nextafter(ra.NUMERICAL_GEOMETRY_LIMIT_M, math.inf), 0.0]),
         0.0,
         1.0,
-        300.0 / ra.KT_TO_MPS,
+        300.0 / KT_TO_MPS,
         1.0,
         0.0,
         0.0,
@@ -241,7 +243,7 @@ def test_nonprogressing_timestamp_split_fails_closed(minimum_interval_s: float) 
         "rel_pos0": np.array([-0.75 * horizon_s * speed_mps, 1.0]),
         "a_heading0_deg": 89.0,
         "a_target_heading_deg": 90.0,
-        "a_speed_kt": speed_mps / ra.KT_TO_MPS,
+        "a_speed_kt": speed_mps / KT_TO_MPS,
         "a_turn_rate_deg_sec": 1.0,
         "b_heading0_deg": 0.0,
         "b_target_heading_deg": 0.0,

@@ -30,7 +30,7 @@ import numba
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety.util import closest_point_on_convex_polygon, convex_hull
+from geometric_safety.util import KT_TO_MPS, closest_point_on_convex_polygon, convex_hull
 from paper.benchmark_contracts import (
     Json,
     WorkerHeader,
@@ -137,13 +137,13 @@ def interval_args(case: TurnCase, left: float, right: float) -> IntervalArgument
         case["a_heading0_deg"],
         case["a_target_heading_deg"],
         case["a_turn_rate_deg_sec"],
-        max(case["a_speed_kt"] - width, 0.0) * ra.KT_TO_MPS,
-        (case["a_speed_kt"] + width) * ra.KT_TO_MPS,
+        max(case["a_speed_kt"] - width, 0.0) * KT_TO_MPS,
+        (case["a_speed_kt"] + width) * KT_TO_MPS,
         case["b_heading0_deg"],
         case["b_target_heading_deg"],
         case["b_turn_rate_deg_sec"],
-        max(case["b_speed_kt"] - width, 0.0) * ra.KT_TO_MPS,
-        (case["b_speed_kt"] + width) * ra.KT_TO_MPS,
+        max(case["b_speed_kt"] - width, 0.0) * KT_TO_MPS,
+        (case["b_speed_kt"] + width) * KT_TO_MPS,
         left,
         right,
         math.inf,

@@ -17,6 +17,7 @@ from typing import Any, TypedDict
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._deviation import _deviation_envelope_m, _prepare_deviation_bounds
 from geometric_safety._motion import motion_from_knots, prepare_turn
 from geometric_safety.util import DEG_TO_RAD, KT_TO_MPS, shortest_turn_parameters
 from paper.evaluation import Encounter
@@ -125,7 +126,7 @@ def deviation_envelope_m(encounter: Encounter, bounds: PerturbationBounds, t_s: 
     """Evaluate the total deviation envelope eta(t) for the configured bounds."""
     params = solver_envelope_kwargs(encounter, bounds)
     return float(
-        ra._deviation_envelope_m(
+        _deviation_envelope_m(
             t_s=t_s,
             a=motion_from_knots(
                 prepare_turn(encounter.a_heading0_deg, encounter.a_target_heading_deg, encounter.a_turn_rate_deg_sec),
@@ -137,7 +138,7 @@ def deviation_envelope_m(encounter: Encounter, bounds: PerturbationBounds, t_s: 
                 encounter.b_speed_kt,
                 encounter.speed_diff_kt,
             ),
-            bounds=ra._prepare_deviation_bounds(**params),
+            bounds=_prepare_deviation_bounds(**params),
         )
     )
 
