@@ -631,14 +631,16 @@ def catch_up_projection_interval(
         a_speed_kt, b_speed_kt, speed_diff_kt, projection_time_s, separation_threshold_m
     ):
         return False, math.nan, math.nan
+    # A cached hull only records relative travel. Nearly equal displacements
+    # can cancel even when the individual lengths exceed the numerical limit.
+    a_min, a_max = speed_bounds_mps(a_speed_kt, speed_diff_kt)
+    b_min, b_max = speed_bounds_mps(b_speed_kt, speed_diff_kt)
+    if not _scalar_within_numerical_range(a_max + b_max):
+        return False, math.nan, math.nan
+    travel_m = (a_max + b_max) * projection_time_s
+    if not _geometry_within_numerical_domain(rel_pos0, travel_m, separation_threshold_m):
+        return False, math.nan, math.nan
     if velocity_hull is None:
-        a_min, a_max = speed_bounds_mps(a_speed_kt, speed_diff_kt)
-        b_min, b_max = speed_bounds_mps(b_speed_kt, speed_diff_kt)
-        if not _scalar_within_numerical_range(a_max + b_max):
-            return False, math.nan, math.nan
-        travel_m = (a_max + b_max) * projection_time_s
-        if not _geometry_within_numerical_domain(rel_pos0, travel_m, separation_threshold_m):
-            return False, math.nan, math.nan
         hull = _straight_displacement_hull(a_heading, a_min, a_max, b_heading, b_min, b_max, projection_time_s)
     else:
         hull = np.asarray(velocity_hull, dtype=np.float64)
@@ -1051,13 +1053,13 @@ def _turn_execution_envelope_m(
 
     The perturbed class delays turn initiation by up to `turn_delay_max_s` seconds and
     scales the turn rate by `(1 + e)` with `|e| <= turn_rate_error_max < 1`, ending at
-    the instructed absolute target heading. The envelope integrates the worst-case
-    heading-profile gap and multiplies by the maximum speed:
+    the instructed absolute target heading. The envelope bounds the integrated
+    direction error using the maximum speed. With E = turn_rate_error_max,
 
         s_max * [ min(|omega| t_d, |dH|) * min(t, tau + t_d)
-                  + e * |dH| * min(t, tau / (1 - e)) ].
+                  + E * |dH| * min(t, tau / (1 - E)) ].
 
-    The value saturates shortly after the instructed turn completes.
+    See docs/motion-models.md for how this combines with in-turn speed variation.
     """
     if t_s <= 0.0 or (turn_delay_max_s <= 0.0 and turn_rate_error_max <= 0.0):
         return 0.0
@@ -1100,9 +1102,9 @@ def _deviation_envelope_m(t_s: float, a: Motion, b: Motion, bounds: DeviationBou
     Return the total deviation envelope eta(t) for the configured perturbation classes.
 
     `eta_const_m` covers constant offsets such as relative-position estimation error.
-    `eta_rate_mps` covers linear-in-time classes: a differential wind bound contributes
-    its magnitude directly, and a heading-estimate bound of `eps_i` radians per aircraft
-    contributes `s_i_max * eps_i`. The remaining terms are the closed-form in-turn
+    A differential wind bound contributes its magnitude to `eta_rate_mps`.
+    A direction error bounded by `eps_i` radians throughout the motion contributes
+    `s_i_max * eps_i` per aircraft. The remaining terms are the closed-form in-turn
     schedule and turn-execution envelopes. The total is nondecreasing in `t_s`, which
     the inflated interval certificate relies on.
     """
@@ -1510,16 +1512,17 @@ def catch_up_projection_interval_with_turns(
         `a_max + b_max`. Directional certification is applied after either scalar
         bound fails.
     turn_speed_schedule_uncertainty_kt : float, optional
-        Maximum in-turn deviation in knots from the constant speed flown after
-        the turn. Both speeds must remain within the aircraft's admissible
-        interval. The default of zero requires a constant speed throughout.
+        Maximum deviation during the executed turn, in knots, from the one
+        constant speed flown before and after it. All speeds must lie in
+        the declared interval. Zero requires a constant speed throughout.
     eta_const_m : float, optional
         Constant deviation-envelope term in metres, covering a bounded
         relative-position estimation error.
     eta_rate_mps : float, optional
         Linear deviation-envelope rate in metres per second. A differential wind bound
-        contributes its magnitude directly, and a heading-estimate bound of
-        `eps_i` radians per aircraft contributes `s_i_max * eps_i`.
+        contributes its magnitude directly. A direction error bounded at every
+        instant by `eps_i` radians contributes `s_i_max * eps_i` per aircraft.
+        An initial heading error alone can reverse a near-180-degree turn.
     turn_delay_max_s : float, optional
         Deviation-envelope bound on turn-initiation delay in seconds.
     turn_rate_error_max : float, optional

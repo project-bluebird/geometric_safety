@@ -117,6 +117,28 @@ def test_numerical_domain_retains_guard_resolution() -> None:
     assert not ra._geometry_within_numerical_domain(np.array([0.75 * limit, 0.0]), 0.5 * limit, 1.0)
 
 
+def test_cached_straight_hull_cannot_hide_excessive_travel() -> None:
+    # A is 2 km ahead. The supplied speeds differ by one ulp in knots
+    # but coincide after conversion to m/s. Over this horizon B overtakes A.
+    a_speed, b_speed = math.nextafter(500.0, 0.0), 500.0
+    horizon = float(2**56)
+    with mp.workdps(80):
+        assert (mp.mpf(b_speed) - mp.mpf(a_speed)) * 1852 * horizon / 3600 > 2000
+    position = np.array([0.0, 2000.0])
+    args = (0.0, 0.0, 0.0, a_speed, 0.0, 0.0, 0.0, b_speed, 1000.0, 0.0)
+    hull = ra.compute_relative_velocity_hull(0.0, a_speed, 0.0, b_speed, 0.0, horizon)
+    for cached in (None, hull):
+        safe, distance, time_s = ra.catch_up_projection_interval(*args, horizon, position, cached)
+        assert not safe
+        assert math.isnan(distance)
+        assert math.isnan(time_s)
+
+    short = ra.compute_relative_velocity_hull(0.0, a_speed, 0.0, b_speed, 0.0, 600.0)
+    direct = ra.catch_up_projection_interval(*args, 600.0, position)
+    assert direct[0]
+    assert ra.catch_up_projection_interval(*args, 600.0, position, short) == direct
+
+
 @pytest.mark.parametrize("travel_allowance", [99.0, 100.0, 125.0])
 def test_turn_domain_uses_the_declared_maximum_travel(travel_allowance: float) -> None:
     # The turning aircraft travels at most 100 m. Its speed range cannot

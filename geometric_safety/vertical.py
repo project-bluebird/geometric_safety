@@ -448,25 +448,17 @@ def _first_directional_gap_crossing_in_interval_s(
     elif first_lower_crossing_s == VERTICAL_OVERLAP_NEVER_RESOLVES_S:
         crossing_s = first_higher_crossing_s + (needed_gap_steps - 1) * period_s
     else:
-        # Two active event streams either coincide on every period, or interleave with
-        # fixed offsets. Count simultaneous events as two grid steps.
-        if abs(first_higher_crossing_s - first_lower_crossing_s) <= 1e-9:
-            crossing_s = first_higher_crossing_s + ((needed_gap_steps + 1) // 2 - 1) * period_s
+        # Each period contributes two events. Equal times count twice, but
+        # even a small offset matters when the second event completes the gap.
+        if needed_gap_steps % 2 == 1:
+            offset_s = min(first_higher_crossing_s, first_lower_crossing_s)
         else:
-            first_crossing_s = min(first_higher_crossing_s, first_lower_crossing_s)
-            second_crossing_s = max(first_higher_crossing_s, first_lower_crossing_s)
-            if needed_gap_steps % 2 == 1:
-                crossing_s = first_crossing_s + (needed_gap_steps // 2) * period_s
-            else:
-                crossing_s = second_crossing_s + ((needed_gap_steps - 2) // 2) * period_s
+            offset_s = max(first_higher_crossing_s, first_lower_crossing_s)
+        crossing_s = offset_s + ((needed_gap_steps - 1) // 2) * period_s
 
-    # The endpoint check above should normally keep the selected event inside this
-    # interval. Keep a small tolerance for floating-point boundary arithmetic.
-    if crossing_s > end_s:
-        if crossing_s - end_s <= 1e-9:
-            return end_s
-        return VERTICAL_OVERLAP_NEVER_RESOLVES_S
-    return crossing_s
+    # The rounded gap was checked at end_s. A grid edge within its
+    # flight-level tolerance can put the calculated crossing just beyond it.
+    return min(crossing_s, end_s)
 
 
 @numba.njit(cache=True, fastmath=True)

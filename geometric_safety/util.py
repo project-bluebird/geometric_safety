@@ -14,6 +14,8 @@ from numpy.typing import NDArray
 
 from geometric_safety._numeric import _orientation_sign, _two_diff
 
+type HeadingDegrees = float | np.float32 | np.integer
+
 # ---------------------------------------------------------------------------
 # Unit-conversion and physical constants
 # ---------------------------------------------------------------------------
@@ -54,8 +56,19 @@ def speed_bounds_mps(speed_kt: float, speed_diff_kt: float) -> tuple[float, floa
     return max(speed - width, 0.0) * KT_TO_MPS, (speed + width) * KT_TO_MPS
 
 
+@numba.njit(cache=True, fastmath=False)
+def _reduced_heading_deg(heading: HeadingDegrees) -> float:
+    """Reduce wide integers before conversion can change the side of a half-turn."""
+    # A signed divisor can promote uint64 to float before taking the remainder.
+    if isinstance(heading, type(np.uint64(0))):
+        return float(heading % np.uint64(360))
+    if isinstance(heading, (int, type(np.int64(0)))) and (heading < -(2**53) or heading > 2**53):
+        return float(heading % 360)
+    return np.fmod(np.float64(heading), 360.0)
+
+
 @numba.njit(cache=True, fastmath=True)
-def heading_to_unit_vector(heading_deg: float) -> np.ndarray:
+def heading_to_unit_vector(heading_deg: HeadingDegrees) -> np.ndarray:
     """
     Convert an aviation heading into a local east/north unit vector.
 
@@ -79,7 +92,7 @@ def heading_to_unit_vector(heading_deg: float) -> np.ndarray:
 
     This differs from the standard mathematical angle convention.
     """
-    heading_deg = np.fmod(heading_deg, 360.0)
+    heading_deg = _reduced_heading_deg(heading_deg)
     heading_rad = heading_deg * DEG_TO_RAD
     out = np.empty(2, dtype=np.float64)
     out[0] = np.sin(heading_rad)
@@ -133,9 +146,9 @@ def latlon_to_local_xy(lat: float, lon: float, ref_lat: float, ref_lon: float) -
 # TwoDiff has no products, so contraction alone leaves its arithmetic strict.
 # Explicit flags prevent a fastmath caller from adding reassociation flags.
 @numba.jit(nopython=True, fastmath={"contract"}, cache=True)
-def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
+def heading_diff(h1: HeadingDegrees, h2: HeadingDegrees, abs_diff: bool = False) -> float:
     """
-    Return the shortest signed difference of the supplied binary64 headings.
+    Return the shortest signed difference of two headings in degrees.
 
     The result is in [-180, 180), or its absolute value when abs_diff=True.
     Exact half-turn ties use -180. A compensated difference preserves the side
@@ -149,8 +162,8 @@ def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
     if not math.isfinite(h1) or not math.isfinite(h2):
         return math.nan
 
-    a = np.fmod(h2, 360.0)
-    b = np.fmod(h1, 360.0)
+    a = _reduced_heading_deg(h2)
+    b = _reduced_heading_deg(h1)
     difference, residual = _two_diff(a, b)
 
     remainder = np.fmod(difference, 360.0)
@@ -165,7 +178,9 @@ def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
 
 
 @numba.njit(cache=True, fastmath={"contract"})
-def _validate_heading_and_rate(heading0_deg: float, target_heading_deg: float, turn_rate_deg_sec: float) -> None:
+def _validate_heading_and_rate(
+    heading0_deg: HeadingDegrees, target_heading_deg: HeadingDegrees, turn_rate_deg_sec: float
+) -> None:
     """Validate finite motion declarations without requiring an executable turn."""
     if not math.isfinite(heading0_deg) or not math.isfinite(target_heading_deg) or not math.isfinite(turn_rate_deg_sec):
         raise ValueError("Headings and turn rate must be finite")
@@ -173,7 +188,7 @@ def _validate_heading_and_rate(heading0_deg: float, target_heading_deg: float, t
 
 @numba.njit(cache=True, fastmath={"contract"})
 def shortest_turn_parameters(
-    heading0_deg: float, target_heading_deg: float, turn_rate_deg_sec: float
+    heading0_deg: HeadingDegrees, target_heading_deg: HeadingDegrees, turn_rate_deg_sec: float
 ) -> tuple[float, float, float]:
     """Return signed angle, signed rate and duration for a shortest fixed-rate turn.
 

@@ -14,6 +14,8 @@ from numpy.typing import NDArray
 
 from geometric_safety.util import (
     DEG_TO_RAD,
+    HeadingDegrees,
+    _reduced_heading_deg,
     clip_value,
     heading_to_unit_vector,
     shortest_turn_parameters,
@@ -42,12 +44,12 @@ class Motion(NamedTuple):
 
 
 @numba.njit(cache=True, fastmath=False)
-def prepare_turn(heading_deg: float, target_deg: float, rate_deg_s: float) -> Turn:
+def prepare_turn(heading_deg: HeadingDegrees, target_deg: HeadingDegrees, rate_deg_s: float) -> Turn:
     # The compensated heading difference preserves small sweeps and the
     # direction of turns close to 180 degrees.
     angle, rate, duration = shortest_turn_parameters(heading_deg, target_deg, rate_deg_s)
-    start = np.fmod(np.float64(heading_deg), 360.0)
-    target = np.fmod(np.float64(target_deg), 360.0)
+    start = _reduced_heading_deg(heading_deg)
+    target = _reduced_heading_deg(target_deg)
     # Round the radian values here, before adding the partial sweep. Fusing
     # the conversion into that sum can change which sample is closest on a
     # constant-distance arc.
