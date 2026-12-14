@@ -13,9 +13,9 @@ from pydantic import TypeAdapter
 import pytest
 
 from app.visualisation import DetailPayload, GridPayload, VisualParams
-from geometric_safety.demo_utils import local_xy_to_latlon
 from geometric_safety.heading import PROFILE_REFINEMENT_MARGIN_M
 from geometric_safety.util import NMI_TO_M
+from scripts.scenarios import local_xy_to_latlon
 
 ROOT = Path(__file__).resolve().parents[2]
 DETAIL = TypeAdapter(DetailPayload)
@@ -170,7 +170,10 @@ def test_presets_unsupported_motion_and_real_server_validation(page: Page) -> No
     assert {"certified_safe", "unresolved"} <= statuses
 
     _preset(page, "lateral_only")
-    assert "does not establish a conflict" in page.locator("#resultReason").inner_text()
+    assert (
+        "An inconclusive bound can give the same result as a loss of separation"
+        in page.locator("#resultReason").inner_text()
+    )
     assert page.locator("#resultCard").evaluate("el => getComputedStyle(el).borderLeftColor") == "rgb(197, 106, 100)"
     _preset(page, "single_turn_dodge")
     page.locator("#editInputs").click()
@@ -188,6 +191,66 @@ def test_presets_unsupported_motion_and_real_server_validation(page: Page) -> No
     assert pending.value.status == 422
     expect(page.locator("#resultCard")).to_have_attribute("data-status", "error")
     expect(page.locator("#resultReason")).to_contain_text("maximum speed must be at least minimum speed")
+
+
+def _submit_fields(page: Page, fields: dict[str, float]) -> DetailPayload:
+    # Submit a real encounter through the form; no response or decision is substituted.
+    with page.expect_response(lambda response: response.url.endswith("/api/time_sweep")) as pending:
+        page.evaluate(
+            """fields => {
+                for (const [id, value] of Object.entries(fields)) {
+                    const input = document.getElementById(id);
+                    input.value = String(value);
+                    input.dispatchEvent(new Event('input', {bubbles: true}));
+                }
+                document.getElementById('inputs').requestSubmit();
+            }""",
+            fields,
+        )
+    response = pending.value
+    assert response.ok, response.text()
+    detail = DETAIL.validate_python(response.json())
+    expect(page.locator("#resultCard")).to_have_attribute("data-status", detail.certificate.status)
+    return detail
+
+
+def test_confirmation_does_not_round_up_the_horizon(page: Page) -> None:
+    _preset(page, "lateral_only")
+    # At a closing speed of 730 kt the gap first falls below 5 NM between 58 and 60 s.
+    _, longitude = local_xy_to_latlon(17 * NMI_TO_M, 0, 51, -1)
+    short = _submit_fields(page, {"b_lon": longitude, "horizon_s": 58})
+    assert short.certificate.status == "certified_safe"
+    expect(page.locator("#resultTitle")).to_have_text("Separation confirmed for 58 s")
+    longer = _submit_fields(page, {"horizon_s": 60})
+    assert longer.certificate.status == "unresolved"
+
+
+def test_solver_samples_and_plotted_distances_are_distinguished(page: Page) -> None:
+    detail = _preset(page, "mutual_opening_turns")
+    lateral = detail.certificate.lateral
+    assert lateral is not None
+    assert lateral.diagnostic_kind == "sampled_minimum"
+    assert lateral.base_min_distance_m is not None
+    assert detail.geometry is not None
+    plotted = min(frame.base_distance_m for frame in detail.geometry.frames)
+    assert plotted < 5 * NMI_TO_M < lateral.base_min_distance_m
+    expect(page.locator("#diagnostic")).to_contain_text(
+        f"solver's smallest sampled distance to the enclosure was {lateral.base_min_distance_m / NMI_TO_M:.2f} NM"
+    )
+    expect(page.locator("#diagnostic")).to_contain_text("plot samples additional times")
+    expect(page.locator("#hullCaption")).to_contain_text("closest point of the enclosure")
+
+
+def test_vertical_only_plot_excludes_the_lateral_allowance(page: Page) -> None:
+    _preset(page, "vertical_clearance")
+    detail = _submit_fields(page, {"b_current_fl": 350, "b_selected_fl": 350})
+    assert detail.certificate.lateral is None
+    assert detail.geometry is not None
+    expect(page.locator("#enclosureLegend")).to_be_hidden()
+    expect(page.locator("#distanceCaption")).to_contain_text("shown for reference")
+    expect(page.locator("#distanceCanvas")).not_to_have_attribute("aria-label", re.compile(".*allowance.*"))
+    _preset(page, "lateral_only")
+    expect(page.locator("#enclosureLegend")).to_be_visible()
 
 
 def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, tmp_path: Path) -> None:
@@ -211,22 +274,7 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
         "horizon_s": 180.0,
         "separation_threshold_nm": 5.0,
     }
-    # Submit a real encounter through the form; no response or decision is substituted.
-    with page.expect_response(lambda response: response.url.endswith("/api/time_sweep")) as pending:
-        page.evaluate(
-            """fields => {
-                for (const [id, value] of Object.entries(fields)) {
-                    const input = document.getElementById(id);
-                    input.value = String(value);
-                    input.dispatchEvent(new Event('input', {bubbles: true}));
-                }
-                document.getElementById('inputs').requestSubmit();
-            }""",
-            fields,
-        )
-    response = pending.value
-    assert response.ok, response.text()
-    detail = DETAIL.validate_python(response.json())
+    detail = _submit_fields(page, fields)
     lateral = detail.certificate.lateral
     assert lateral is not None
     assert lateral.status == "certified_safe"
@@ -240,16 +288,20 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
     assert min(frame.base_distance_m for frame in detail.geometry.frames) < detail.geometry.effective_threshold_m
 
     expect(page.locator("#resultCard")).to_have_attribute("data-status", "certified_safe")
-    expect(page.locator("#profileDiagnostic")).to_contain_text(f"{bound / NMI_TO_M:.2f} NM throughout 0 to 180 s")
-    expect(page.locator("#profileDiagnostic")).to_contain_text("after declared errors")
-    expect(page.locator("#profileDiagnostic")).to_contain_text(f"{PROFILE_REFINEMENT_MARGIN_M:g} m clearance margin")
-    expect(page.locator("#profileDiagnostic")).to_contain_text("not a proved roundoff bound")
-    expect(page.locator("#allowanceLabel")).to_have_text("Base-hull allowance")
-    expect(page.locator("#enclosureLegend")).to_have_text("Base enclosure reference")
+    expect(page.locator("#profileDiagnostic")).to_contain_text(
+        f"lower bound is {bound / NMI_TO_M:.2f} NM from 0 to 180 s"
+    )
+    expect(page.locator("#profileDiagnostic")).to_contain_text("Allowing for speed changes and the specified errors")
+    expect(page.locator("#profileDiagnostic")).to_contain_text(f"extra {PROFILE_REFINEMENT_MARGIN_M:g} m of clearance")
+    expect(page.locator("#profileDiagnostic")).to_contain_text("A general bound on rounding error remains unproved")
+    expect(page.locator("#allowanceLabel")).to_have_text("Allowance for comparison")
+    expect(page.locator("#enclosureLegend")).to_have_text("Minimum + allowance (comparison)")
     expect(page.locator("#profileLegend")).to_be_visible()
-    expect(page.locator("#distanceCaption")).to_contain_text("their crossing does not contradict this certificate")
+    expect(page.locator("#distanceCaption")).to_contain_text("curve can cross the orange line")
     expect(page.locator("#distanceCaption")).to_contain_text(f"at least {detail.profile_refinement_margin_m:g} m")
-    expect(page.locator("#hullCaption")).to_contain_text("not the speed-profile acceptance threshold")
+    expect(page.locator("#hullCaption")).to_contain_text(
+        "check for varying speeds uses the dotted circle and a separate numerical margin"
+    )
 
     # The actual green stroke covers the whole checked interval, not just the
     # weakest interval reported by the solver, and uses the bound's true height.
@@ -284,8 +336,8 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
     expect(page.locator("#profileDiagnostic")).to_be_hidden()
     expect(page.locator("#profileLegend")).to_be_hidden()
     expect(page.locator("#allowanceLabel")).to_have_text("Extra lateral allowance")
-    expect(page.locator("#enclosureLegend")).to_have_text("Spacing + allowance")
-    expect(page.locator("#distanceCaption")).to_contain_text("using the displayed allowance")
+    expect(page.locator("#enclosureLegend")).to_have_text("Minimum + allowance")
+    expect(page.locator("#distanceCaption")).to_contain_text("includes the displayed allowance")
     assert not page.evaluate("window.canvasDraws.distanceCanvas.strokes.some(s => s.colour === '#339985')")
 
 

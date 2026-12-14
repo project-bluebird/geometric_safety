@@ -7,13 +7,13 @@ import sys
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety._instrumentation import python_function
+from paper.instrumentation import python_function
 from scripts.benchmark_relevant_aircraft import (
     build_isolated_scenarios,
     count_fixed_time_evals,
-    local_xy_to_latlon,
     run_turn_aware,
 )
+from scripts.scenarios import local_xy_to_latlon
 
 
 @pytest.mark.parametrize(
@@ -45,6 +45,7 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
 
     production_globals = python_function(ra._catch_up_projection_interval_with_turns_local).__globals__
     sample = production_globals["_sample_relative_hull_at_time"]
+    solver = production_globals["_solve_turns"]
     core = production_globals["_catch_up_projection_interval_with_turns_local"]
     before = run_turn_aware(kwargs)
     count, result = count_fixed_time_evals(kwargs)
@@ -52,6 +53,7 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
     after = run_turn_aware(kwargs)
 
     assert production_globals["_sample_relative_hull_at_time"] is sample
+    assert production_globals["_solve_turns"] is solver
     assert production_globals["_catch_up_projection_interval_with_turns_local"] is core
     assert count == repeated_count == expected_count
     assert result[0] == repeated_result[0] == before[0] == after[0]
@@ -60,11 +62,10 @@ def test_benchmark_counts_fixed_time_samples(case: str, expected_count: int) -> 
     assert after == before
 
 
-def test_benchmark_script_entrypoint(tmp_path: Path) -> None:
-    script = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_relevant_aircraft.py"
+def test_benchmark_module_entrypoint() -> None:
     result = subprocess.run(
-        [sys.executable, str(script), "--help"],
-        cwd=tmp_path,
+        [sys.executable, "-m", "scripts.benchmark_relevant_aircraft", "--help"],
+        cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
         text=True,
         timeout=30,

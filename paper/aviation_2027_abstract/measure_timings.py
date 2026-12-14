@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 from collections import defaultdict
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import random
 import statistics
+import sys
 import time
 from typing import TypedDict
 
@@ -23,7 +24,10 @@ from paper.aviation_2027_abstract.compare_models import (
     geometry,
     heading,
     query_from,
+    study_hashes,
 )
+from paper.benchmark_contracts import module_hashes
+from paper.isolated_worker import run_isolated
 
 type Prepared = tuple[tuple[float, float], HeadingMotion, HeadingMotion, float, float]
 type SetKey = tuple[Geometry, int]
@@ -47,15 +51,16 @@ def evaluate(cases: list[Prepared]) -> tuple[str, ...]:
     )
 
 
-def hashes(package: Path) -> dict[str, str]:
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(package.glob("*.py"))}
-
-
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output", type=Path, required=True, help="New JSON file for timings of the saved heading sets"
+    )
+    output: Path = parser.parse_args().output
+    if output.exists():
+        parser.error(f"Output already exists at {output}")
     package = Path(geometric_safety.__file__).resolve().parent
-    expected_package = REPOSITORY / "geometric_safety"
-    assert package == expected_package
-    source_hashes = hashes(package)
+    sources = study_hashes()["sources"]
     available = os.sched_getaffinity(0)
     cpu = 2 if 2 in available else min(available)
     os.sched_setaffinity(0, {cpu})
@@ -67,7 +72,8 @@ def main() -> None:
     expectations: dict[SetKey, tuple[str, ...]] = {}
     for identity, group in sorted(grouped.items()):
         group.sort(key=lambda row: row["case"]["turn_deg"])
-        assert [row["case"]["turn_deg"] for row in group] == list(range(-20, 21, 5))
+        if [row["case"]["turn_deg"] for row in group] != list(range(-20, 21, 5)):
+            raise ValueError(f"Unexpected heading set for {identity}")
         prepared[identity] = []
         for row in group:
             query = query_from(row["case"]["query"])
@@ -81,8 +87,10 @@ def main() -> None:
                 )
             )
         expectations[identity] = tuple(row["library"]["status"] for row in group)
-        assert evaluate(prepared[identity]) == expectations[identity]
-    assert len(prepared) == 69
+        if evaluate(prepared[identity]) != expectations[identity]:
+            raise ValueError(f"Warm-up decisions differ from the saved study for {identity}")
+    if len(prepared) != 69:
+        raise ValueError(f"Expected 69 heading sets, found {len(prepared)}")
     samples: dict[SetKey, tuple[list[float], list[float]]] = {key: ([], []) for key in prepared}
     order = list(prepared)
     rng = random.Random(20261109)
@@ -95,7 +103,8 @@ def main() -> None:
             decisions = evaluate(prepared[key])
             elapsed = (time.perf_counter_ns() - started) / 1e6
             cpu_elapsed = (time.thread_time_ns() - cpu_start) / 1e6
-            assert decisions == expectations[key]
+            if decisions != expectations[key]:
+                raise ValueError(f"Timed decisions differ from the saved study for {key}")
             samples[key][0].append(elapsed)
             samples[key][1].append(cpu_elapsed)
     timings: list[Timing] = [
@@ -111,7 +120,8 @@ def main() -> None:
         }
         for key, values in sorted(samples.items())
     ]
-    assert hashes(package) == source_hashes
+    if study_hashes()["sources"] != sources:
+        raise RuntimeError("Library, study sources or inputs changed during the timing run")
     medians = [row["median_elapsed_ms"] for row in timings]
     summary = {
         "min_median_ms": min(medians),
@@ -133,13 +143,15 @@ def main() -> None:
         "cpu_affinity": sorted(os.sched_getaffinity(0)),
         "load_before": load_before,
         "load_after": os.getloadavg(),
-        "package_sha256": source_hashes,
+        "package_sha256": module_hashes(package),
+        "study_sha256": sources,
         "summary": summary,
         "timings": timings,
     }
-    (DATA / "paper-timings.json").write_text(json.dumps(result, indent=2) + "\n")
+    with output.open("x") as stream:
+        stream.write(json.dumps(result, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.aviation_2027_abstract.measure_timings", sys.argv[1:], REPOSITORY)

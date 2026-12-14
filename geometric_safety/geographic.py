@@ -5,21 +5,33 @@ import math
 import numpy as np
 
 from geometric_safety.combined import CombinedHeadingAssuranceResult, certify_heading_separation_with_vertical
-from geometric_safety.heading import HeadingAssuranceResult, HeadingMotion, certify_heading_separation
+from geometric_safety.heading import (
+    HeadingAssuranceResult,
+    HeadingMotion,
+    RealScalar,
+    _finite_float,
+    certify_heading_separation,
+)
 from geometric_safety.util import latlon_to_local_xy
 from geometric_safety.vertical import DEFAULT_VERTICAL_ROUNDING_FL, DEFAULT_VERTICAL_SEPARATION_FL
 
 
-def _relative_position_from_latlon(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> tuple[float, float]:
+def _relative_position_from_latlon(
+    a_lat: RealScalar, a_lon: RealScalar, b_lat: RealScalar, b_lon: RealScalar
+) -> tuple[float, float]:
     """Return A minus B, in metres east/north with A as the local origin."""
+    a_lat, b_lat = _finite_float("a_lat", a_lat), _finite_float("b_lat", b_lat)
+    a_lon, b_lon = _finite_float("a_lon", a_lon), _finite_float("b_lon", b_lon)
     for name, latitude in (("a_lat", a_lat), ("b_lat", b_lat)):
-        if not math.isfinite(latitude) or not -90.0 < latitude < 90.0:
+        if not -90.0 < latitude < 90.0:
             raise ValueError(f"{name} must be finite and strictly between -90 and 90 degrees")
     for name, longitude in (("a_lon", a_lon), ("b_lon", b_lon)):
-        if not math.isfinite(longitude) or not -180.0 <= longitude <= 180.0:
+        if not -180.0 <= longitude <= 180.0:
             raise ValueError(f"{name} must be finite and between -180 and 180 degrees")
 
-    if abs(b_lon - a_lon) == 180.0:
+    # Subtraction alone can round a unique shorter arc onto the half-turn.
+    difference = b_lon - a_lon
+    if abs(difference) == 180.0 and math.fsum((b_lon, -a_lon, -difference)) == 0.0:
         raise ValueError("positions 180 degrees apart in longitude have no unique local longitude difference")
 
     b_from_a = latlon_to_local_xy(lat=b_lat, lon=b_lon, ref_lat=a_lat, ref_lon=a_lon)
@@ -30,32 +42,53 @@ def certify_heading_separation_from_latlon(
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    a_lat: float,
-    a_lon: float,
-    b_lat: float,
-    b_lon: float,
-    separation_threshold_m: float,
-    horizon_s: float,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    a_lat: RealScalar,
+    a_lon: RealScalar,
+    b_lat: RealScalar,
+    b_lon: RealScalar,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> HeadingAssuranceResult:
-    """Check heading separation from simultaneous latitude/longitude positions.
+    """Check lateral separation from simultaneous geographic positions.
 
-    Coordinates are degrees, with east-positive longitude. A is the origin
-    of the existing local east/north projection; the shorter signed longitude
-    difference handles the date line. Both heading descriptions are used as
-    directions in that common plane, clockwise from its north axis.
+    Parameters
+    ----------
+    a, b : HeadingMotion
+        Motions of aircraft A and B from the same initial time.
+    a_lat, a_lon, b_lat, b_lon : float
+        Simultaneous positions in degrees, with east-positive longitudes.
+        Latitudes must lie strictly between the poles and longitudes in
+        [-180, 180]. A longitude difference of exactly 180 degrees is ambiguous.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    horizon_s : float
+        Time in seconds from the common start, including both endpoints.
+    relative_position_error_m : float, optional
+        Upper bound on the magnitude of the initial relative-position error, in metres.
+    relative_velocity_error_mps : float, optional
+        Upper bound on the magnitude of any additional relative-velocity error
+        throughout the check, in m/s. Common additive drift cancels.
 
-    This is a local planar approximation, not a geodesic separation check.
-    Projection and heading-frame errors are not estimated automatically. Any
-    needed bounds must hold over the checked horizon and be included in the
-    declared deviation bounds. Speeds, thresholds and errors use the same SI
-    units and contract as certify_heading_separation. The result has the same
-    status and diagnostics as the corresponding Cartesian query.
+    Returns
+    -------
+    HeadingAssuranceResult
+        Decision and distance diagnostics. Exclude the pair only when
+        ``result.status == "certified_safe"``.
 
-    Non-finite coordinates, latitudes at or beyond the poles, longitudes
-    outside [-180, 180], and an exactly 180-degree longitude difference raise
-    ValueError. Valid coordinates alone do not establish projection accuracy.
+    Raises
+    ------
+    ValueError
+        If a coordinate is out of range, the longitude difference is ambiguous
+        or another numeric input is invalid.
+
+    Notes
+    -----
+    The projection is local to A and uses the shorter longitude difference.
+    Both headings refer to the same north axis. Include any projection and
+    heading-frame errors in the declared bounds.
+    Use ``certify_heading_separation`` for positions already in a common plane.
     """
     relative_position_m = _relative_position_from_latlon(a_lat, a_lon, b_lat, b_lon)
     return certify_heading_separation(
@@ -73,35 +106,77 @@ def certify_heading_separation_with_vertical_from_latlon(
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    a_lat: float,
-    a_lon: float,
-    b_lat: float,
-    b_lon: float,
-    a_current_fl: float,
-    a_selected_fl: float,
-    b_current_fl: float,
-    b_selected_fl: float,
-    minimum_vertical_rate_fpm: float,
-    separation_threshold_m: float,
-    horizon_s: float,
-    required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
+    a_lat: RealScalar,
+    a_lon: RealScalar,
+    b_lat: RealScalar,
+    b_lon: RealScalar,
+    a_current_fl: RealScalar,
+    a_selected_fl: RealScalar,
+    b_current_fl: RealScalar,
+    b_selected_fl: RealScalar,
+    minimum_vertical_rate_fpm: RealScalar,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    required_vertical_gap_fl: RealScalar = DEFAULT_VERTICAL_SEPARATION_FL,
     vertical_rounding_fl: int | np.integer = DEFAULT_VERTICAL_ROUNDING_FL,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> CombinedHeadingAssuranceResult:
-    """Check lateral or vertical separation from latitude/longitude positions.
+    """Check lateral or vertical separation from geographic positions.
 
-    The coordinate model and validation are those of
-    certify_heading_separation_from_latlon, including the local projection
-    limitations. Coordinates are validated even when altitude bands already
-    suffice. Position and heading descriptions refer to the same start time.
+    Parameters
+    ----------
+    a, b : HeadingMotion
+        Motions of aircraft A and B from the same initial time.
+    a_lat, a_lon, b_lat, b_lon : float
+        Simultaneous positions in degrees, with east-positive longitudes.
+        Latitudes must lie strictly between the poles and longitudes in
+        [-180, 180]. A longitude difference of exactly 180 degrees is ambiguous.
+    a_current_fl, a_selected_fl, b_current_fl, b_selected_fl : float
+        Current and selected flight levels of each aircraft (one FL is 100 ft).
+    minimum_vertical_rate_fpm : float
+        Minimum climb or descent magnitude in ft/min, shared by both aircraft.
+        A value of zero allows either aircraft to remain at its current level.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    horizon_s : float
+        Time in seconds from the common start, including both endpoints.
+    required_vertical_gap_fl : float, optional
+        Required gap between the remaining altitude bands in flight levels.
+        Zero permits coincident levels.
+    vertical_rounding_fl : int, optional
+        Flight-level grid for conservative rounding. Zero disables rounding.
+    relative_position_error_m : float, optional
+        Upper bound on the magnitude of the initial relative-position error, in metres.
+    relative_velocity_error_mps : float, optional
+        Upper bound on the magnitude of any additional relative-velocity error
+        throughout the check, in m/s. Common additive drift cancels.
 
-    All other inputs and results follow certify_heading_separation_with_vertical.
-    Each aircraft must progress towards its selected level immediately at no
-    less than minimum_vertical_rate_fpm, without overshoot, then remain there.
-    The minimum is a nonnegative magnitude in ft/min. The shared conversion
-    supplies the relative position; the combined solver determines the lateral
-    horizon and applies all declared deviations over that interval.
+    Returns
+    -------
+    CombinedHeadingAssuranceResult
+        Decision, vertical resolution time and any required lateral check.
+        Exclude the pair only when ``result.status == "certified_safe"``.
+
+    Raises
+    ------
+    ValueError
+        If a coordinate is out of range, the longitude difference is ambiguous
+        or another numeric input is invalid.
+        Positions are validated even if altitude bands already suffice.
+
+    Notes
+    -----
+    The projection is local to A and uses the shorter longitude difference.
+    Both headings refer to the same north axis. Include any projection and
+    heading-frame errors in the declared bounds.
+
+    Each aircraft must move towards its selected level immediately at or
+    above the minimum rate, without overshoot, then maintain that level.
+    The levels are treated as exact. The horizontal speed bounds must include
+    any changes during the climb or descent.
+    The lateral check need only cover the time until the altitude bands
+    remain separated, capped at the requested horizon.
     """
     relative_position_m = _relative_position_from_latlon(a_lat, a_lon, b_lat, b_lon)
     return certify_heading_separation_with_vertical(

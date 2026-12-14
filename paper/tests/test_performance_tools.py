@@ -12,6 +12,7 @@ import sys
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety.util import KT_TO_MPS
 from paper.benchmark_contracts import (
     BenchmarkReport,
     WorkerHeader,
@@ -395,7 +396,7 @@ def test_parity_roundtrip_preserves_unavailable_diagnostics(
             y=1.0,
             ah=89.0,
             ar=1.0,
-            av=1e-18 / ra.KT_TO_MPS,
+            av=1e-18 / KT_TO_MPS,
             horizon=2.0**60,
             threshold=1.0 - 5e-7,
         )

@@ -7,7 +7,7 @@ independently of the interactive heading-certificate visualiser.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 import gzip
 import json
@@ -93,7 +93,7 @@ class GridPayload(TypedDict):
 
 
 @contextmanager
-def prepended_sys_path(path: Path) -> Iterator[None]:
+def prepended_sys_path(path: Path) -> Generator[None]:
     """Temporarily prefer imports from a local repository checkout."""
     path_string = str(path)
     sys.path.insert(0, path_string)
@@ -211,8 +211,11 @@ def load_grid_payload(library_root: Path, grid_density: int) -> GridPayload:
     if grid_density < 2:
         raise ValueError("At least two grid coordinates are required.")
     with prepended_sys_path(library_root):
-        from geometric_safety.demo_utils import TURN_DEMO_SCENARIOS
-        from geometric_safety.relevant_aircraft import catch_up_projection_interval_with_turns
+        from geometric_safety import relevant_aircraft
+        from scripts.scenarios import TURN_DEMO_SCENARIOS
+
+    if Path(relevant_aircraft.__file__).resolve().parent != (library_root / "geometric_safety").resolve():
+        raise RuntimeError("The loaded geometric_safety package does not match the requested library root")
 
     scenario = next(item for item in TURN_DEMO_SCENARIOS if item.preset_id == "single_turn_dodge")
     b_lat, b_lon = scenario.b_latlon()
@@ -231,7 +234,7 @@ def load_grid_payload(library_root: Path, grid_density: int) -> GridPayload:
 
     for i, cell_lat in enumerate(b_lats):
         for j, cell_lon in enumerate(b_lons):
-            is_sep, _, closest_time_s = catch_up_projection_interval_with_turns(
+            is_sep, _, closest_time_s = relevant_aircraft.catch_up_projection_interval_with_turns(
                 a_lat=scenario.a_lat,
                 a_lon=scenario.a_lon,
                 a_heading0_deg=scenario.a_heading_deg,

@@ -1,10 +1,4 @@
-"""Generic geometry primitives and aviation/geospatial utilities.
-
-Nothing in this module knows about the reachability solver or its specific
-models. Functions here are pure 2-D computational geometry (convex hulls,
-projections, point-in-polygon) plus a handful of aviation coordinate helpers
-(heading vectors, local tangent-plane projection, heading arithmetic).
-"""
+"""Planar geometry, heading calculations and conversion to local coordinates."""
 
 import math
 
@@ -13,6 +7,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from geometric_safety._numeric import _orientation_sign, _two_diff
+
+type HeadingDegrees = float | np.float32 | np.integer
 
 # ---------------------------------------------------------------------------
 # Unit-conversion and physical constants
@@ -46,8 +42,27 @@ def clip_value(x: float, min_val: float, max_val: float) -> float:
 # ---------------------------------------------------------------------------
 
 
+@numba.njit(cache=True, fastmath=False)
+def speed_bounds_mps(speed_kt: float, speed_diff_kt: float) -> tuple[float, float]:
+    """Convert a symmetric knot allowance, forming both endpoints in binary64."""
+    speed = np.float64(speed_kt)
+    width = np.float64(speed_diff_kt)
+    return max(speed - width, 0.0) * KT_TO_MPS, (speed + width) * KT_TO_MPS
+
+
+@numba.njit(cache=True, fastmath=False)
+def _reduced_heading_deg(heading: HeadingDegrees) -> float:
+    """Reduce wide integers before conversion can change the side of a half-turn."""
+    # A signed divisor can promote uint64 to float before taking the remainder.
+    if isinstance(heading, type(np.uint64(0))):
+        return float(heading % np.uint64(360))
+    if isinstance(heading, (int, type(np.int64(0)))) and (heading < -(2**53) or heading > 2**53):
+        return float(heading % 360)
+    return np.fmod(np.float64(heading), 360.0)
+
+
 @numba.njit(cache=True, fastmath=True)
-def heading_to_unit_vector(heading_deg: float) -> np.ndarray:
+def heading_to_unit_vector(heading_deg: HeadingDegrees) -> np.ndarray:
     """
     Convert an aviation heading into a local east/north unit vector.
 
@@ -71,7 +86,7 @@ def heading_to_unit_vector(heading_deg: float) -> np.ndarray:
 
     This differs from the standard mathematical angle convention.
     """
-    heading_deg = np.fmod(heading_deg, 360.0)
+    heading_deg = _reduced_heading_deg(heading_deg)
     heading_rad = heading_deg * DEG_TO_RAD
     out = np.empty(2, dtype=np.float64)
     out[0] = np.sin(heading_rad)
@@ -110,7 +125,7 @@ def latlon_to_local_xy(lat: float, lon: float, ref_lat: float, ref_lon: float) -
     """
     if not math.isfinite(lat) or not math.isfinite(ref_lat):
         return np.full(2, np.nan)
-    d_lat = (lat - ref_lat) * DEG_TO_RAD
+    d_lat = (np.float64(lat) - np.float64(ref_lat)) * DEG_TO_RAD
     longitude_difference = heading_diff(ref_lon, lon)
     d_lon = longitude_difference * DEG_TO_RAD
     ref_lat_rad = ref_lat * DEG_TO_RAD
@@ -125,9 +140,9 @@ def latlon_to_local_xy(lat: float, lon: float, ref_lat: float, ref_lon: float) -
 # TwoDiff has no products, so contraction alone leaves its arithmetic strict.
 # Explicit flags prevent a fastmath caller from adding reassociation flags.
 @numba.jit(nopython=True, fastmath={"contract"}, cache=True)
-def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
+def heading_diff(h1: HeadingDegrees, h2: HeadingDegrees, abs_diff: bool = False) -> float:
     """
-    Return the shortest signed difference of the supplied binary64 headings.
+    Return the shortest signed difference of two headings in degrees.
 
     The result is in [-180, 180), or its absolute value when abs_diff=True.
     Exact half-turn ties use -180. A compensated difference preserves the side
@@ -141,8 +156,8 @@ def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
     if not math.isfinite(h1) or not math.isfinite(h2):
         return math.nan
 
-    a = np.fmod(h2, 360.0)
-    b = np.fmod(h1, 360.0)
+    a = _reduced_heading_deg(h2)
+    b = _reduced_heading_deg(h1)
     difference, residual = _two_diff(a, b)
 
     remainder = np.fmod(difference, 360.0)
@@ -157,7 +172,9 @@ def heading_diff(h1: float, h2: float, abs_diff: bool = False) -> float:
 
 
 @numba.njit(cache=True, fastmath={"contract"})
-def _validate_heading_and_rate(heading0_deg: float, target_heading_deg: float, turn_rate_deg_sec: float) -> None:
+def _validate_heading_and_rate(
+    heading0_deg: HeadingDegrees, target_heading_deg: HeadingDegrees, turn_rate_deg_sec: float
+) -> None:
     """Validate finite motion declarations without requiring an executable turn."""
     if not math.isfinite(heading0_deg) or not math.isfinite(target_heading_deg) or not math.isfinite(turn_rate_deg_sec):
         raise ValueError("Headings and turn rate must be finite")
@@ -165,7 +182,7 @@ def _validate_heading_and_rate(heading0_deg: float, target_heading_deg: float, t
 
 @numba.njit(cache=True, fastmath={"contract"})
 def shortest_turn_parameters(
-    heading0_deg: float, target_heading_deg: float, turn_rate_deg_sec: float
+    heading0_deg: HeadingDegrees, target_heading_deg: HeadingDegrees, turn_rate_deg_sec: float
 ) -> tuple[float, float, float]:
     """Return signed angle, signed rate and duration for a shortest fixed-rate turn.
 
@@ -179,8 +196,8 @@ def shortest_turn_parameters(
         return 0.0, 0.0, 0.0
     if turn_rate_deg_sec == 0.0:
         raise ValueError("A changed target heading requires a nonzero turn rate")
-    signed_rate_deg_sec = math.copysign(abs(turn_rate_deg_sec), angle_deg)
-    return angle_deg, signed_rate_deg_sec, abs(angle_deg) / abs(turn_rate_deg_sec)
+    rate = abs(np.float64(turn_rate_deg_sec))
+    return angle_deg, math.copysign(rate, angle_deg), abs(angle_deg) / rate
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +251,8 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
     Parameters
     ----------
     pts: np.ndarray
-        Array of (x, y) coordinates with shape (N, 2).
+        Array of (x, y) coordinates with shape (N, 2). Coordinates are
+        converted to float64 before sorting and removing duplicates.
 
     Returns
     -------
@@ -244,12 +262,15 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
         orientation, return the enclosing axis-aligned rectangle instead.
         Vertices use float64. Non-finite inputs return one NaN vertex.
     """
-    n = pts.shape[0]
+    if pts.ndim != 2 or pts.shape[1] != 2:
+        raise ValueError("points must have shape (N, 2)")
+    points = np.asarray(pts, dtype=np.float64)
+    n = points.shape[0]
 
     if n == 0:
         return np.empty((0, 2), dtype=np.float64)
     for i in range(n):
-        if not math.isfinite(pts[i, 0]) or not math.isfinite(pts[i, 1]):
+        if not math.isfinite(points[i, 0]) or not math.isfinite(points[i, 1]):
             return np.full((1, 2), np.nan)
 
     # Selection-sort indices by (x, y) because `np.lexsort` is not available in Numba's
@@ -261,89 +282,46 @@ def convex_hull(pts: np.ndarray) -> np.ndarray:
     for i in range(n):
         min_i = i
         for j in range(i + 1, n):
-            pi = pts[idx[min_i]]
-            pj = pts[idx[j]]
+            pi = points[idx[min_i]]
+            pj = points[idx[j]]
             if pj[0] < pi[0] or (pj[0] == pi[0] and pj[1] < pi[1]):
                 min_i = j
         tmp = idx[i]
         idx[i] = idx[min_i]
         idx[min_i] = tmp
 
-    # Deduplicate after sorting so the hull construction only sees distinct points.
-    uniq_idx = np.empty(n, dtype=np.int64)
-    uniq_len = 0
-    prev_x = np.inf
-    prev_y = np.inf
+    # Compact the sorted indices in place. Each new index replaces only an
+    # entry already visited, so duplicates need no separate index buffer.
+    m = 0
     for k in range(n):
-        i_idx = idx[k]
-        x = pts[i_idx, 0]
-        y = pts[i_idx, 1]
-        if k == 0 or x != prev_x or y != prev_y:
-            uniq_idx[uniq_len] = i_idx
-            uniq_len += 1
-            prev_x = x
-            prev_y = y
+        i = idx[k]
+        if m == 0 or points[i, 0] != points[idx[m - 1], 0] or points[i, 1] != points[idx[m - 1], 1]:
+            idx[m] = i
+            m += 1
 
-    m = uniq_len
-    if m == 0:
-        return np.empty((0, 2), dtype=np.float64)
+    if m <= 2:
+        return points[idx[:m]]
 
-    pts_unique = np.empty((m, 2), dtype=np.float64)
-    for i in range(m):
-        pts_unique[i, :] = pts[uniq_idx[i]]
+    # Build both chains on the same stack. The last vertex of each chain
+    # is the first vertex of the other, so omit it from that chain.
+    stack = np.empty(2 * m, dtype=np.int64)
+    size = 0
+    for direction in (1, -1):
+        start = size
+        for k in range(m):
+            i = idx[k if direction == 1 else m - 1 - k]
+            while size >= start + 2:
+                orientation = _orientation_sign(points[stack[size - 2]], points[stack[size - 1]], points[i])
+                if not math.isfinite(orientation):
+                    return _bounding_rectangle(points)
+                if orientation > 0.0:
+                    break
+                size -= 1
+            stack[size] = i
+            size += 1
+        size -= 1
 
-    if m == 1:
-        return pts_unique
-
-    # Build the lower chain of the monotone hull, removing non-left turns so only the
-    # outer envelope remains.
-    lower = np.empty(m, dtype=np.int64)
-    lower_len = 0
-    for i in range(m):
-        while lower_len >= 2:
-            p1 = pts_unique[lower[lower_len - 2]]
-            p2 = pts_unique[lower[lower_len - 1]]
-            p3 = pts_unique[i]
-            orientation = _orientation_sign(p1, p2, p3)
-            if not math.isfinite(orientation):
-                return _bounding_rectangle(pts_unique)
-            if orientation <= 0.0:
-                lower_len -= 1
-            else:
-                break
-        lower[lower_len] = i
-        lower_len += 1
-
-    # Build the upper chain by scanning the sorted points in reverse.
-    upper = np.empty(m, dtype=np.int64)
-    upper_len = 0
-    for i in range(m - 1, -1, -1):
-        while upper_len >= 2:
-            p1 = pts_unique[upper[upper_len - 2]]
-            p2 = pts_unique[upper[upper_len - 1]]
-            p3 = pts_unique[i]
-            orientation = _orientation_sign(p1, p2, p3)
-            if not math.isfinite(orientation):
-                return _bounding_rectangle(pts_unique)
-            if orientation <= 0.0:
-                upper_len -= 1
-            else:
-                break
-        upper[upper_len] = i
-        upper_len += 1
-
-    hull_len = lower_len + upper_len - 2
-    hull = np.empty((hull_len, 2), dtype=np.float64)
-
-    h = 0
-    for i in range(lower_len):
-        hull[h, :] = pts_unique[lower[i]]
-        h += 1
-    for j in range(1, upper_len - 1):
-        hull[h, :] = pts_unique[upper[j]]
-        h += 1
-
-    return hull
+    return points[stack[:size]]
 
 
 # Small reachable sets use the same hull construction and orientation arithmetic.

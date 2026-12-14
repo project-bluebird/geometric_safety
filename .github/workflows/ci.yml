@@ -53,6 +53,34 @@ jobs:
       - name: Check frontend types
         run: npm run check:frontend
 
+  installed:
+    name: Installed package (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ["3.13", "3.14"]
+        include:
+          - os: windows-latest
+            python: "3.14"
+          - os: macos-latest
+            python: "3.14"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.11.29"
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - name: Install the wheel and its locked runtime dependencies
+        run: uv sync --locked --no-dev --no-editable
+      - name: Run documentation examples outside the source import path
+        run: uv run --locked --no-sync python -I tests/check_installed.py
+
   python-tests:
     name: Python tests (${{ matrix.suite }})
     runs-on: ubuntu-24.04

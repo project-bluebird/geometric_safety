@@ -2,7 +2,7 @@
 
 This folder holds the inputs, saved decisions, scripts and timings for the ten-minute heading study reported in the AIAA AVIATION 2027 extended abstract by De Ath and Carvell. It is a different study from the 912-query protocol in `paper/fixtures/heading_study_aviation_2027.json`, which uses other speeds, another turn rate, shorter horizons and other encounters. The counts quoted in the abstract are the ones below.
 
-The files in `data/` were produced on 9 November 2026 with `geometric_safety` revision `f472fd58d8483fda57251f971c02e0fea5c5f486`. The scripts are the ones used for that run, changed only in their imports and file paths so that they run from this repository, and with the checks in `summarise_results` placed in a function that the test can call. `paper/tests/test_aviation_2027_abstract.py` repeats the 873 library calls and fails if the current package returns a different decision or a different count.
+The files in `data/` were produced on 9 November 2026 with `geometric_safety` revision `f472fd58d8483fda57251f971c02e0fea5c5f486`. [Replay the study](#reproduction) to check all 873 decisions with the current library. Two versions can certify the same instruction using different calculations, so the comparison checks the decision for each query. Diagnostic bounds, explanations and run times can differ.
 
 ## Inputs
 
@@ -21,8 +21,6 @@ With base bounds, four smallest turns are unchanged from the nominal result, 18 
 For all 621 initial queries, the four endpoint combinations of constant speeds, the calculation over all constant speeds and the varying-speed reference produce the same classifications: 184 separated, 436 with a permitted loss and one unresolved. This comparison does not cover the wider turns. It does not make the four endpoint combinations sufficient in general, because the analysis first checks a constructed straight-flight example in which every endpoint combination is separated but an interior pair of speeds collides.
 
 The constant-speed and doubled-bound wider-turn calculations agree at 80 and 120 decimal digits. They use `paper.heading_study_reference` and its 25 m exclusion band. Reference-separated cases imply that all four constant-speed endpoint combinations are also separated, and other cases are checked explicitly until a loss is found or all endpoint pairs have been evaluated. No decision is inferred from time samples alone. The reference shares support-function mathematics with the filter and uses a separate implementation, so it is not an independent proof of the floating-point library.
-
-The varying-speed classifications of the 621 initial queries and of the 56 base-bound wider turns were saved from the earlier runs that fixed the inputs. The scripts here read those classifications and do not recompute them.
 
 ## Timings
 
@@ -47,14 +45,29 @@ Figure code and figure data are not part of this folder.
 
 ## Reproduction
 
-From the repository root, using Python 3.13 and uv:
+From the repository root, use Python 3.13 and uv to replay all 873 library calls against the saved decisions and print the counts. The comparison, summary and timing commands each start a worker with fresh Python and Numba caches. The worker checks the source hashes before and after the run.
 
 ```bash
 uv sync --locked
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1
-uv run --locked python -m paper.aviation_2027_abstract.compare_models
 uv run --locked python -m paper.aviation_2027_abstract.summarise_results
-uv run --locked python -m paper.aviation_2027_abstract.measure_timings
 ```
 
-The commands rewrite their outputs in `data/`. `compare_models` uses four worker processes and writes rows as they finish, so the row order of `model-comparison.jsonl` and `doubled-wider.jsonl` differs between runs. It also replaces `comparison-manifest.json` with the hashes of the sources in the working tree. `measure_timings` requires Linux.
+For a full numerical check, choose a new directory. The commands use the saved encounter inputs and leave `data/` intact.
+
+```bash
+run=paper_eval_outputs/abstract
+uv run --locked python -m paper.aviation_2027_abstract.compare_models --run-dir "$run"
+uv run --locked python -m paper.aviation_2027_abstract.summarise_results --run-dir "$run" --verify-reference
+```
+
+`compare_models` uses four workers to check the constant-speed models for the 621 initial queries and evaluate the 196 wider turns with doubled bounds. It carries forward the initial varying-speed decisions. When the comparison completes, it records hashes of the sources, inputs and both generated tables in `comparison-manifest.json`.
+
+The summary verifies those hashes and compares the new results with the archive by geometry, speed bounds and turn. With `--verify-reference` it also recomputes all 873 varying-speed classifications at 80 and 120 decimal digits, including the 56 wider turns with base bounds. Omitting `--run-dir` limits this check to the saved queries.
+
+To time the current library on the 69 saved heading sets, run the following on Linux. Choose a new file for each measurement.
+
+```bash
+mkdir -p paper_eval_outputs
+uv run --locked python -m paper.aviation_2027_abstract.measure_timings --output paper_eval_outputs/paper-timings.json
+```

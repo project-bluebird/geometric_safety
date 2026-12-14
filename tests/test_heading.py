@@ -11,13 +11,14 @@ import pytest
 from scipy.integrate import quad
 
 from geometric_safety.heading import (
+    TURN_EXTRA_SPLITS,
     HeadingMotion,
-    _enclosing_common_speed_bounds_kt,
+    _base_turn_query,
     _mean_speed_envelope_m,
+    _prepare_motion,
     certify_heading_separation,
 )
-from geometric_safety.relevant_aircraft import _catch_up_projection_interval_with_turns_local
-from geometric_safety.util import KT_TO_MPS
+from paper.instrumentation import counted_turn_solver
 
 
 def _motion(**changes: float | str) -> HeadingMotion:
@@ -71,7 +72,7 @@ def _displacement(
     return np.array([east, north])
 
 
-@pytest.mark.parametrize("switch_s", [15.0, 30.0, 100.0])
+@pytest.mark.parametrize("switch_s", [15.0, 30.0, 60.0, 100.0])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_full_horizon_profiles_are_inside_mean_speed_envelope(switch_s: float, reverse: bool) -> None:
     motion = _motion()
@@ -83,21 +84,30 @@ def test_full_horizon_profiles_are_inside_mean_speed_envelope(switch_s: float, r
         executed = _displacement(motion, profile, time_s, (switch_s,))
         surrogate = _displacement(motion, lambda _time, value=mean: value, time_s)
         error = float(np.linalg.norm(executed - surrogate))
-        assert error <= _mean_speed_envelope_m(motion, time_s) + 1e-7
-    assert _mean_speed_envelope_m(motion, 600.0) == _mean_speed_envelope_m(motion, 60.0)
+        assert error <= _mean_speed_envelope_m(_prepare_motion(motion), time_s) + 1e-7
+        # After a speed change at turn completion, the mean over the whole
+        # flight continues to change even though the heading is fixed.
+        if switch_s == 60.0 and time_s == 600.0:
+            assert error > _mean_speed_envelope_m(_prepare_motion(motion), 60.0)
 
 
 @pytest.mark.parametrize(
     ("rate", "horizon"),
-    [(1.5, 600.0), (1e-8, 600.0), (1e-12, 600.0), (1e-100, 1.0)],
+    [(1.5, 30.0), (1.5, 60.0), (1.5, 600.0), (1e-8, 600.0), (1e-12, 600.0), (1e-100, 1.0)],
 )
 def test_envelope_matches_high_precision_without_small_angle_cancellation(rate: float, horizon: float) -> None:
     motion = _motion(turn_rate_deg_s=rate)
     with mp.workdps(250):
         omega = mp.mpf(rate) * mp.pi / 180
-        theta = min(omega * mp.mpf(horizon), mp.pi / 2)
-        expected = 4 * mp.mpf(60) / omega * (1 - mp.cos(theta / 2))
-    assert _mean_speed_envelope_m(motion, horizon) == pytest.approx(float(expected), rel=2e-14, abs=0.0)
+        active = min(mp.mpf(horizon), mp.pi / (2 * omega))
+        # Integrate the arc and chord contributions before dividing by the
+        # horizon. The production expression avoids the subtraction near zero.
+        turn = omega * active**3 / 6
+        tail = (horizon - active) * 4 * (1 - mp.cos(omega * active / 2)) / omega
+        expected = 60 * (turn + tail) / horizon
+    assert _mean_speed_envelope_m(_prepare_motion(motion), horizon) == pytest.approx(
+        float(expected), rel=2e-14, abs=0.0
+    )
 
 
 def test_continued_high_speed_has_a_collision_witness_and_is_not_accepted() -> None:
@@ -108,31 +118,16 @@ def test_continued_high_speed_has_a_collision_witness_and_is_not_accepted() -> N
     relative_position = (-float(encounter_position[0]), -float(encounter_position[1]))
     assert np.linalg.norm(np.asarray(relative_position) + encounter_position) < 1e-8
     b = replace(_stationary(), heading0_deg=90.0, target_heading_deg=90.0)
-    # Use exactly the same enlarged speed intervals as the wrapper. The base
-    # constant-speed turn law certifies this pair, so rejection is due to the
-    # new full-horizon profile envelope rather than artificial B uncertainty.
-    converted = _enclosing_common_speed_bounds_kt(motion, b)
-    assert converted is not None
-    a_speed_kt, b_speed_kt, half_width_kt = converted
-    base_safe, base_distance, _ = _catch_up_projection_interval_with_turns_local(
-        rel_pos0=np.asarray(relative_position),
-        a_heading0_deg=motion.heading0_deg,
-        a_target_heading_deg=motion.target_heading_deg,
-        a_speed_kt=a_speed_kt,
-        a_turn_rate_deg_sec=motion.turn_rate_deg_s,
-        b_heading0_deg=b.heading0_deg,
-        b_target_heading_deg=b.target_heading_deg,
-        b_speed_kt=b_speed_kt,
-        b_turn_rate_deg_sec=b.turn_rate_deg_s,
-        separation_threshold_m=1.0,
-        speed_diff_kt=half_width_kt,
-        projection_time_s=120.0,
+    # Constant speeds alone would miss the collision. Check the same
+    # geometry without the displacement allowance for varying speed.
+    base_safe, base_distance, _ = _base_turn_query(
+        np.asarray(relative_position), _prepare_motion(motion), _prepare_motion(b), 1.0, 120.0, np.empty(3)
     )
     assert base_safe
     assert base_distance > 1.0
     result = certify_heading_separation(relative_position, motion, b, separation_threshold_m=1.0, horizon_s=120.0)
     assert result.status == "unresolved"
-    assert result.inflation_m == pytest.approx(_mean_speed_envelope_m(motion, 120.0))
+    assert result.inflation_m == pytest.approx(_mean_speed_envelope_m(_prepare_motion(motion), 120.0))
     assert result.base_min_distance_m is not None
 
 
@@ -231,6 +226,27 @@ def test_unresolved_circle_reports_interval_bound_without_a_sample_time() -> Non
     assert result.base_bound_interval_s == (0.0, 60.0)
 
 
+def test_extra_splits_are_shared_across_a_query_and_exhaustion_prevents_acceptance() -> None:
+    # At constant radius every part of this semicircle is close to the
+    # threshold. The whole manoeuvre fits in one three-second interval.
+    a = _motion(target_heading_deg=180.0, turn_rate_deg_s=60.0, speed_min_mps=100.0, speed_max_mps=100.0)
+    radius = 100.0 / math.radians(60.0)
+    diagnostic = np.empty(3)
+    args = (
+        np.array([radius, 0.0]),
+        _prepare_motion(a),
+        _prepare_motion(_stationary()),
+        radius - 0.001,
+        3.0,
+        diagnostic,
+    )
+    run, samples = counted_turn_solver(_base_turn_query)
+    measured = run(*args)
+    assert not measured[0]
+    assert samples.calls == 1 + TURN_EXTRA_SPLITS  # End sample and one midpoint per split.
+    assert _base_turn_query(*args) == measured
+
+
 def test_turning_collision_reports_sample_time_without_a_bound_interval() -> None:
     a = _motion(turn_rate_deg_s=3.0, speed_min_mps=100.0, speed_max_mps=100.0)
     radius = 100.0 / math.radians(3.0)
@@ -287,35 +303,61 @@ def test_unsupported_declarations_do_not_silently_change_the_motion(
 
 
 @pytest.mark.parametrize("speed", [0.0, 0.1, 1.0, 13.7, 250.123456789, 1000.0])
-def test_zero_width_speed_conversion_encloses_original_value(speed: float) -> None:
-    a = _motion(speed_min_mps=speed, speed_max_mps=speed)
-    converted = _enclosing_common_speed_bounds_kt(a, _stationary())
-    assert converted is not None
-    a_centre, b_centre, half_width = converted
-    assert max(a_centre - half_width, 0.0) * KT_TO_MPS <= speed
-    assert (a_centre + half_width) * KT_TO_MPS >= speed
-    assert max(b_centre - half_width, 0.0) * KT_TO_MPS == 0.0
-
-
-def test_inexact_roundtrip_constant_speed_turn_is_not_rejected_by_conversion() -> None:
-    # Derive a value with an inexact roundtrip rather than assuming a platform bit pattern.
-    speed = next(value / 10.0 for value in range(1, 1000) if (value / 10.0 / KT_TO_MPS) * KT_TO_MPS != value / 10.0)
-    a = _motion(speed_min_mps=speed, speed_max_mps=speed)
+def test_fixed_speed_turn_retains_the_declared_speed(speed: float) -> None:
+    motion = _motion(speed_min_mps=speed, speed_max_mps=speed)
+    prepared = _prepare_motion(motion)
+    assert prepared.min_mps == prepared.max_mps == speed
     result = certify_heading_separation(
-        (100000.0, 100000.0), a, _stationary(), separation_threshold_m=1.0, horizon_s=120.0
+        (-100000.0, -100000.0), motion, _stationary(), separation_threshold_m=9260.0, horizon_s=60.0
+    )
+    # A moves towards B throughout a quarter circle.
+    radius = speed / math.radians(1.5)
+    assert result.status == "certified_safe"
+    assert result.inflation_m == 0.0
+    assert result.base_min_distance_m == pytest.approx(math.sqrt(2) * (100000.0 - radius), abs=1e-8)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_turn_uses_each_declared_interval_on_the_first_pass(swap: bool) -> None:
+    turning = _motion(turn_rate_deg_s=3.0, speed_min_mps=0.0, speed_max_mps=100.0)
+    straight = replace(_stationary(), speed_min_mps=10.0, speed_max_mps=20.0)
+    a, b = (straight, turning) if swap else (turning, straight)
+    # At t=1 the straight aircraft closes at most 20 m. The turning
+    # aircraft can stay still or increase the northward separation.
+    result = certify_heading_separation(
+        (0.0, -9290.0 if swap else 9290.0), a, b, separation_threshold_m=9260.0, horizon_s=1.0
     )
     assert result.status == "certified_safe"
+    assert result.profile_min_distance_lower_bound_m is None
+    assert result.base_min_distance_m == pytest.approx(9270.0)
+    assert result.base_closest_time_s == 1.0
 
 
-def test_asymmetric_speed_conversion_encloses_both_intervals() -> None:
-    a = _motion(speed_min_mps=0.1, speed_max_mps=13.7)
-    b = _motion(speed_min_mps=250.0, speed_max_mps=250.123456789)
-    converted = _enclosing_common_speed_bounds_kt(a, b)
-    assert converted is not None
-    a_centre, b_centre, half_width = converted
-    for centre, motion in ((a_centre, a), (b_centre, b)):
-        assert max(centre - half_width, 0.0) * KT_TO_MPS <= motion.speed_min_mps
-        assert (centre + half_width) * KT_TO_MPS >= motion.speed_max_mps
+def test_turning_away_with_ten_metres_to_spare() -> None:
+    # The gap cannot shrink. Both aircraft can stay still, and all
+    # positive speeds of A increase its northward separation from B.
+    a = _motion(turn_rate_deg_s=3.0, speed_min_mps=0.0, speed_max_mps=100.0)
+    result = certify_heading_separation((0.0, 9270.0), a, _stationary(), separation_threshold_m=9260.0, horizon_s=3.0)
+    assert result.inflation_m == pytest.approx(100 * math.radians(3) * 3**2 / 6)
+    assert result.status == "certified_safe"
+    assert result.base_min_distance_m == pytest.approx(9270.0)
+    assert result.profile_min_distance_lower_bound_m is None
+
+
+def test_short_turn_can_require_different_separating_directions() -> None:
+    a = _motion(
+        heading0_deg=90.0, target_heading_deg=81.0, turn_rate_deg_s=3.0, speed_min_mps=100.0, speed_max_mps=100.0
+    )
+    b = _motion(
+        heading0_deg=270.0, target_heading_deg=270.0, turn_rate_deg_s=0.0, speed_min_mps=50.0, speed_max_mps=200.0
+    )
+    # A turns north of east while B flies west. The northward gap can
+    # only grow, but the closest point on the hull moves from west to east.
+    result = certify_heading_separation((-225.0, 9260.1), a, b, separation_threshold_m=9260.0, horizon_s=3.0)
+    assert result.status == "certified_safe"
+    assert result.profile_min_distance_lower_bound_m is None
+    assert result.base_min_distance_m is not None
+    assert result.base_min_distance_m >= 9260.1
 
 
 @pytest.mark.parametrize(
@@ -430,3 +472,51 @@ def test_unrepresentable_angular_rate_is_unresolved() -> None:
     )
     assert result.status == "unresolved"
     assert "angular rate" in result.reason
+
+
+def test_unsupported_motion_takes_priority_over_numerical_range_in_either_order() -> None:
+    tiny = _motion(turn_rate_deg_s=math.ulp(0.0))
+    directed = _motion(turn_direction="right")
+    for a, b in ((tiny, directed), (directed, tiny)):
+        result = certify_heading_separation((10000.0, 0.0), a, b, separation_threshold_m=9260.0, horizon_s=60.0)
+        assert result.status == "unsupported"
+        assert "directed" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("distance", "position_error", "velocity_error"),
+    [
+        (9400.0, 0.0, np.uint8(2)),
+        (9260.0998, np.float32(0.1), 0.0),
+        (9260.0998, 0.0, np.float32(0.1 / 128)),
+    ],
+)
+def test_numpy_allowances_cannot_shrink_the_required_distance(
+    distance: float, position_error: float, velocity_error: float
+) -> None:
+    motion = _motion(target_heading_deg=0.0, speed_min_mps=150.0, speed_max_mps=150.0)
+    allowance = float(position_error) + 128 * float(velocity_error)
+    assert distance - allowance < 9260.0
+    result = certify_heading_separation(
+        (distance, 0.0),
+        motion,
+        motion,
+        separation_threshold_m=9260.0,
+        horizon_s=128,
+        relative_position_error_m=position_error,
+        relative_velocity_error_mps=velocity_error,
+    )
+    assert result.status == "unresolved"
+    assert result.inflation_m == allowance
+    assert type(result.inflation_m) is float
+
+
+@pytest.mark.parametrize("speed", [np.uint8(150), np.int16(150), np.float32(150)])
+def test_motion_arithmetic_uses_full_precision_before_applying_heading_error(speed: float) -> None:
+    # A 60 degree heading deviation has a unit chord, so the displacement
+    # allowance equals the distance flown. A and B otherwise move together.
+    a = _motion(target_heading_deg=0.0, speed_min_mps=speed, speed_max_mps=speed, heading_deviation_max_deg=60.0)
+    b = replace(a, heading_deviation_max_deg=0.0)
+    result = certify_heading_separation((20000.0, 0.0), a, b, separation_threshold_m=9260.0, horizon_s=240)
+    assert result.status == "unresolved"
+    assert result.inflation_m == pytest.approx(36000.0)

@@ -1,9 +1,10 @@
-"""Vertical cleared-band timing for aircraft level changes."""
+"""Compute the gap between the altitude bands remaining during changes of level."""
 
 from fractions import Fraction
 import math
 
 import numba
+import numpy as np
 
 # Levels are represented directly as flight levels throughout this module. The only
 # physical unit conversion needed is the user-facing climb/descent rate in feet/minute.
@@ -43,7 +44,7 @@ def _validate_vertical_options(required_gap_fl: float, rounded: int) -> None:
 @numba.njit(cache=True, fastmath=False)
 def _rate_fl_per_second(vertical_rate_fpm: float) -> float:
     """Convert a climb/descent rate magnitude in feet per minute to flight levels per second."""
-    rate_fpm = abs(vertical_rate_fpm)
+    rate_fpm = abs(np.float64(vertical_rate_fpm))
     if rate_fpm == 0.0:
         return 0.0
     return rate_fpm / FT_PER_FL / SECONDS_PER_MINUTE
@@ -51,8 +52,7 @@ def _rate_fl_per_second(vertical_rate_fpm: float) -> float:
 
 @numba.njit(cache=True, fastmath=False)
 def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: float, t_s: float) -> float:
-    """
-    Return the aircraft level after flying toward its selected level for `t_s`.
+    """Return the aircraft level after flying toward its selected level for `t_s`.
 
     Levels are expressed as flight levels, so FL350 is passed as `350.0`. The vertical
     rate is expressed in feet per minute and is applied with the sign required to move
@@ -75,6 +75,11 @@ def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: f
     -------
     float
         Aircraft flight level at `t_s`.
+
+    Raises
+    ------
+    ValueError
+        If a level, the rate or the elapsed time is non-finite.
     """
     _validate_vertical_motion(current_fl, selected_fl, vertical_rate_fpm, t_s)
     # The vertical model is deliberately simple: fly at constant vertical rate toward
@@ -83,7 +88,7 @@ def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: f
     if rate_flps <= 0.0 or t_s <= 0.0 or current_fl == selected_fl:
         return current_fl
 
-    delta_fl = selected_fl - current_fl
+    delta_fl = np.float64(selected_fl) - np.float64(current_fl)
     if t_s >= _time_to_selected_s(current_fl, selected_fl, vertical_rate_fpm):
         return selected_fl
     max_step_fl = rate_flps * t_s
@@ -98,7 +103,7 @@ def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: f
 def _vertical_band_at_time_fl(
     current_fl: float, selected_fl: float, vertical_rate_fpm: float, t_s: float
 ) -> tuple[float, float]:
-    """Return the remaining cleared-to-selected level band at time `t_s`."""
+    """Return the band between the predicted and selected levels at time `t_s`."""
     # At time t, the aircraft still occupies the controller-relevant interval from its
     # instantaneous level to its selected level. The order depends on climb vs descent.
     level_fl = level_at_time_fl(current_fl, selected_fl, vertical_rate_fpm, t_s)
@@ -127,16 +132,20 @@ def _directional_compared_levels_fl(
     return b_high_fl, a_low_fl
 
 
-@numba.njit(cache=True, fastmath=True)
+@numba.njit(cache=True, fastmath=False)
 def _rounded_lower_index(level_fl: float, rounded: int) -> int:
     """Round the lower compared edge upward, with the stated grid tolerance."""
-    return math.ceil((level_fl - _ROUNDING_GRID_EPSILON_FL) / rounded)
+    return -_rounded_higher_index(-np.float64(level_fl), rounded)
 
 
-@numba.njit(cache=True, fastmath=True)
+@numba.njit(cache=True, fastmath=False)
 def _rounded_higher_index(level_fl: float, rounded: int) -> int:
     """Round the higher compared edge downward, with the stated grid tolerance."""
-    return math.floor((level_fl + _ROUNDING_GRID_EPSILON_FL) / rounded)
+    index = (level_fl + _ROUNDING_GRID_EPSILON_FL) / rounded
+    # Reserve space for index differences and event counts before int64 conversion.
+    if not math.isfinite(index) or abs(index) > 2**52:
+        raise ValueError("Vertical grid index exceeds numerical range")
+    return math.floor(index)
 
 
 @numba.njit(cache=True, fastmath=True)
@@ -164,8 +173,8 @@ def _directional_band_gap_fl(
     # Close the gap to the grid, allowing each edge the documented 1e-9 FL
     # boundary tolerance. The guarded certificate separately checks the raw gap.
     if rounded > 0:
-        lower_level_fl = _rounded_lower_index(lower_level_fl, rounded) * rounded
-        higher_level_fl = _rounded_higher_index(higher_level_fl, rounded) * rounded
+        lower_level_fl = _rounded_lower_index(lower_level_fl, rounded) * float(rounded)
+        higher_level_fl = _rounded_higher_index(higher_level_fl, rounded) * float(rounded)
     return higher_level_fl - lower_level_fl
 
 
@@ -179,14 +188,15 @@ def vertical_band_gap_fl(
     t_s: float = 0.0,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> float:
-    """
-    Return the signed gap between the two remaining vertical bands.
+    """Return the signed gap between the two remaining vertical bands.
 
-    A non-negative value means the bands no longer overlap. A value of `10.0`, for
-    example, means the bands are separated by 10 flight levels, i.e. 1000 ft. When the
-    bands overlap, the returned value is negative by the amount of overlap. Compared
-    band edges are rounded toward each other to multiples of `rounded` before the gap is
-    measured; pass `rounded <= 0` to use unrounded floating-point band edges.
+    A positive value is the distance between the bands in flight levels. Zero
+    means their edges touch. A negative value gives the signed displacement
+    needed to bring the bands to contact by moving them apart. For example,
+    [100, 140] and [110, 120] give -20 FL without rounding. The two edges
+    are rounded towards each other to multiples of `rounded`. A nonpositive
+    grid spacing disables rounding.
+
     With rounding enabled, a 1e-9 FL tolerance per edge can snap an edge to a
     nearby grid boundary and enlarge the reported gap by up to 2e-9 FL, apart
     from arithmetic error. This helper does not independently bound that error.
@@ -215,6 +225,12 @@ def vertical_band_gap_fl(
     -------
     float
         Signed gap between the remaining vertical bands, in flight levels.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
     """
     _validate_vertical_options(0.0, rounded)
     # Either B can be above A, or A can be above B. The signed gap is whichever of those
@@ -253,8 +269,7 @@ def vertical_bands_are_resolved(
     t_s: float = 0.0,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> bool:
-    """
-    Return whether the computed band gap reaches `required_gap_fl`.
+    """Return whether the computed band gap reaches `required_gap_fl`.
 
     This comparison inherits vertical_band_gap_fl's 1e-9 FL tolerance per
     rounded edge and floating-point arithmetic. It is not an independent
@@ -287,6 +302,12 @@ def vertical_bands_are_resolved(
     bool
         True if the computed gap, including the grid tolerance, reaches
         `required_gap_fl`.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
     """
     _validate_vertical_options(required_gap_fl, rounded)
     if required_gap_fl < 0.0:
@@ -313,7 +334,7 @@ def _time_to_selected_s(current_fl: float, selected_fl: float, vertical_rate_fpm
         if current_fl == selected_fl:
             return 0.0
         return VERTICAL_OVERLAP_NEVER_RESOLVES_S
-    return abs(selected_fl - current_fl) / rate_flps
+    return abs(np.float64(selected_fl) - np.float64(current_fl)) / rate_flps
 
 
 @numba.njit(cache=True, fastmath=False)
@@ -346,10 +367,13 @@ def _first_directional_gap_crossing_in_interval_s(
     # Express the starting rounded gap as a difference in grid indices. This is the
     # same grid rounding used by `vertical_band_gap_fl`, just kept as indices
     # so the rounded branch can count how many boundary events are still needed.
+    # Counts are integers, but a difference of just two cells can overflow
+    # int64 when multiplied by a very large grid spacing.
+    step_fl = float(rounded)
     if rounded > 0:
         start_higher_index = _rounded_higher_index(start_higher_level_fl, rounded)
         start_lower_index = _rounded_lower_index(start_lower_level_fl, rounded)
-        start_gap_fl = (start_higher_index - start_lower_index) * rounded
+        start_gap_fl = (start_higher_index - start_lower_index) * step_fl
     else:
         start_higher_index = 0
         start_lower_index = 0
@@ -376,7 +400,7 @@ def _first_directional_gap_crossing_in_interval_s(
     if rounded > 0:
         end_gap_fl = (
             _rounded_higher_index(end_higher_level_fl, rounded) - _rounded_lower_index(end_lower_level_fl, rounded)
-        ) * rounded
+        ) * step_fl
     else:
         end_gap_fl = end_higher_level_fl - end_lower_level_fl
     if end_gap_fl < required_gap_fl or end_gap_fl <= start_gap_fl:
@@ -418,11 +442,11 @@ def _first_directional_gap_crossing_in_interval_s(
     first_lower_crossing_s = VERTICAL_OVERLAP_NEVER_RESOLVES_S
     period_s = 0.0
     if higher_slope_flps > 0.0:
-        next_higher_boundary_fl = (start_higher_index + 1) * rounded
+        next_higher_boundary_fl = (start_higher_index + 1) * step_fl
         first_higher_crossing_s = start_s + (next_higher_boundary_fl - start_higher_level_fl) / higher_slope_flps
         period_s = rounded / higher_slope_flps
     if lower_slope_flps < 0.0:
-        next_lower_boundary_fl = (start_lower_index - 1) * rounded
+        next_lower_boundary_fl = (start_lower_index - 1) * step_fl
         first_lower_crossing_s = start_s + (next_lower_boundary_fl - start_lower_level_fl) / lower_slope_flps
         period_s = rounded / -lower_slope_flps
 
@@ -439,25 +463,17 @@ def _first_directional_gap_crossing_in_interval_s(
     elif first_lower_crossing_s == VERTICAL_OVERLAP_NEVER_RESOLVES_S:
         crossing_s = first_higher_crossing_s + (needed_gap_steps - 1) * period_s
     else:
-        # Two active event streams either coincide on every period, or interleave with
-        # fixed offsets. Count simultaneous events as two grid steps.
-        if abs(first_higher_crossing_s - first_lower_crossing_s) <= 1e-9:
-            crossing_s = first_higher_crossing_s + ((needed_gap_steps + 1) // 2 - 1) * period_s
+        # Each period contributes two events. Equal times count twice, but
+        # even a small offset matters when the second event completes the gap.
+        if needed_gap_steps % 2 == 1:
+            offset_s = min(first_higher_crossing_s, first_lower_crossing_s)
         else:
-            first_crossing_s = min(first_higher_crossing_s, first_lower_crossing_s)
-            second_crossing_s = max(first_higher_crossing_s, first_lower_crossing_s)
-            if needed_gap_steps % 2 == 1:
-                crossing_s = first_crossing_s + (needed_gap_steps // 2) * period_s
-            else:
-                crossing_s = second_crossing_s + ((needed_gap_steps - 2) // 2) * period_s
+            offset_s = max(first_higher_crossing_s, first_lower_crossing_s)
+        crossing_s = offset_s + ((needed_gap_steps - 1) // 2) * period_s
 
-    # The endpoint check above should normally keep the selected event inside this
-    # interval. Keep a small tolerance for floating-point boundary arithmetic.
-    if crossing_s > end_s:
-        if crossing_s - end_s <= 1e-9:
-            return end_s
-        return VERTICAL_OVERLAP_NEVER_RESOLVES_S
-    return crossing_s
+    # The rounded gap was checked at end_s. A grid edge within its
+    # flight-level tolerance can put the calculated crossing just beyond it.
+    return min(crossing_s, end_s)
 
 
 @numba.njit(cache=True, fastmath=True)
@@ -470,8 +486,7 @@ def time_to_vertical_overlap_resolution(
     required_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> float:
-    """
-    Estimate the first time at which the remaining vertical bands are resolved.
+    """Estimate the first time at which the remaining vertical bands are resolved.
 
     Each aircraft is assumed to fly from current level toward selected level at
     `vertical_rate_fpm`, stopping once selected level is reached. At any time, its
@@ -503,7 +518,7 @@ def time_to_vertical_overlap_resolution(
     rounded : int, optional
         Flight-level rounding step used before measuring the gap. The lower compared
         level is rounded upward and the higher compared level is rounded downward.
-        Pass `rounded <= 0` to use unrounded floating-point band edges.
+        A nonpositive value disables rounding of the band edges.
 
     Returns
     -------
@@ -511,6 +526,12 @@ def time_to_vertical_overlap_resolution(
         Estimated first time in seconds at which the remaining vertical bands are separated by
         `required_gap_fl`; `0.0` if already resolved; or
         `VERTICAL_OVERLAP_NEVER_RESOLVES_S` if they never resolve.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
 
     Notes
     -----
@@ -606,7 +627,7 @@ def _exact_gap_deficit(
     rate_ratio: tuple[int, int],
     time_ratio: tuple[int, int],
 ) -> int:
-    """Return an exact deficit numerator; positive means insufficient separation.
+    """Return the exact deficit numerator. A positive value indicates insufficient separation.
 
     Levels and required_gap share level_denominator. The returned numerator
     has denominator level_denominator * progress_den, defined below.
@@ -701,7 +722,7 @@ def _conservative_vertical_resolution_time_s(
 
     # Binary64 denominators are powers of two, so the largest is a common
     # denominator. Scaling to it preserves each supplied value exactly.
-    ratios = tuple(float(value).as_integer_ratio() for value in (*ordered_levels, required_vertical_gap_fl))
+    ratios = tuple(value.as_integer_ratio() for value in (*ordered_levels, required_vertical_gap_fl))
     level_denominator = max(denominator for _, denominator in ratios)
     lower_current, lower_selected, higher_current, higher_selected, required_gap = (
         numerator * (level_denominator // denominator) for numerator, denominator in ratios
@@ -709,7 +730,7 @@ def _conservative_vertical_resolution_time_s(
     scaled_levels = (lower_current, lower_selected, higher_current, higher_selected)
     if higher_selected - lower_selected < required_gap:
         return None
-    rate_ratio = float(minimum_vertical_rate_fpm).as_integer_ratio()
+    rate_ratio = minimum_vertical_rate_fpm.as_integer_ratio()
     time_ratio = resolution_s.as_integer_ratio()
     deficit = _exact_gap_deficit(scaled_levels, required_gap, level_denominator, rate_ratio, time_ratio)
     if deficit <= 0:

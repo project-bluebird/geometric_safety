@@ -12,7 +12,17 @@ import pytest
 
 import geometric_safety
 from geometric_safety.heading import PROFILE_REFINEMENT_MARGIN_M
-from paper.benchmark_contracts import Json, digest, module_hashes, object_json, object_value, parse_list, string
+from paper.benchmark_contracts import (
+    Json,
+    digest,
+    list_value,
+    module_hashes,
+    object_json,
+    object_value,
+    parse_list,
+    string,
+)
+from paper.measure_heading_study import measure
 from paper.plot_heading_study import plot
 from paper.run_heading_study import evaluate, load_protocol, run
 from paper.summarise_heading_study import read_outcomes, summarise
@@ -46,13 +56,20 @@ def _save_study(directory: Path, protocol: dict[str, Json]) -> None:
     directory.mkdir()
     (directory / "protocol.json").write_text(json.dumps(protocol))
     cases, settings = load_protocol(directory / "protocol.json")
+    (directory / "inputs.json").write_text(json.dumps([asdict(case) for case in cases], indent=2) + "\n")
     records = [evaluate(case, settings) for case in cases]
     (directory / "results.jsonl").write_text("".join(json.dumps(asdict(row)) + "\n" for row in records))
     (directory / "complete.json").write_text(
         json.dumps({"count": len(records), "results_sha256": digest(directory / "results.jsonl")})
     )
     (directory / "manifest.json").write_text(
-        json.dumps({"package_sha256": module_hashes(Path(geometric_safety.__file__).resolve().parent)})
+        json.dumps(
+            {
+                "package_sha256": module_hashes(Path(geometric_safety.__file__).resolve().parent),
+                "protocol_sha256": digest(directory / "protocol.json"),
+                "inputs_sha256": digest(directory / "inputs.json"),
+            }
+        )
     )
 
 
@@ -74,7 +91,9 @@ def test_summary_identifies_acceptance_without_decisive_reference(tmp_path: Path
     )
     protocol["pair_scenes"] = [scene]
     protocol["multi_traffic_scenes"] = [{"id": "PARALLEL", "pairs": ["CROSSING"]}]
-    protocol["target_headings_deg"], protocol["speed_half_widths_kt"], protocol["horizon_s"] = [90], [0], [1]
+    protocol["target_headings_deg"] = [90]
+    protocol["speed_half_widths_kt"] = [0]
+    protocol["horizon_s"] = [1]
     protocol["query_count_per_model"] = 1
     # Further subdivision cannot resolve a constant distance inside the exclusion
     # band. Keep this reporting regression from exhausting the full study budget.
@@ -121,7 +140,9 @@ def test_summary_identifies_constant_acceptance_without_decisive_reference(tmp_p
     scene["traffic_target_heading_deg"] = 30
     protocol["pair_scenes"] = [scene]
     protocol["multi_traffic_scenes"] = [{"id": "TURNING", "pairs": ["CROSSING"]}]
-    protocol["target_headings_deg"], protocol["speed_half_widths_kt"], protocol["horizon_s"] = [110], [10], [180]
+    protocol["target_headings_deg"] = [110]
+    protocol["speed_half_widths_kt"] = [10]
+    protocol["horizon_s"] = [180]
     protocol["query_count_per_model"] = 1
     protocol["complete_menu_count"] = 1
     protocol["pair_checks_per_complete_menu"] = 1
@@ -150,6 +171,53 @@ def test_execution_rejects_margin_different_from_validation_protocol(tmp_path: P
     with pytest.raises(ValueError, match=r"exclusion band.*refinement margin"):
         run(path, tmp_path / "results", workers=1)
     assert not (tmp_path / "results").exists()
+
+
+@pytest.fixture
+def timing_study(study: Path, tmp_path: Path) -> Path:
+    directory = shutil.copytree(study, tmp_path / "study")
+    summarise(directory)
+    return directory
+
+
+@pytest.mark.parametrize("cold", [False, True])
+@pytest.mark.parametrize("filename", ["protocol.json", "inputs.json", "results.jsonl"])
+def test_timing_rejects_changed_study_files(timing_study: Path, filename: str, cold: bool) -> None:
+    path = timing_study / filename
+    if filename == "protocol.json":
+        protocol = object_json(path.read_text())
+        timing = object_value(protocol["timing"])
+        timing["rounds"], timing["individually_timed_repetitions_per_round"] = 1, 1
+        path.write_text(json.dumps(protocol))
+    else:
+        path.write_text(path.read_text() + "\n")
+    with pytest.raises(ValueError, match=r"manifest|completed study hash"):
+        measure(timing_study, cold)
+    for output in ("timings.json", "cold-timing.json", "vertical-example.json"):
+        assert not (timing_study / output).exists()
+
+
+def test_timing_checks_actual_geometry_even_with_matching_input_hash(timing_study: Path) -> None:
+    inputs = timing_study / "inputs.json"
+    cases = parse_list(json.loads(inputs.read_text()), object_value)
+    object_value(cases[0]["query"])["relative_position_m"] = [-10.001 * 1852, 10 * 1852]
+    inputs.write_text(json.dumps(cases))
+    path = timing_study / "manifest.json"
+    manifest = object_json(path.read_text())
+    manifest["inputs_sha256"] = digest(inputs)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="inputs differ from the protocol"):
+        measure(timing_study, cold=False)
+
+
+def test_timing_rejects_repeated_menu_in_place_of_another(timing_study: Path) -> None:
+    path = timing_study / "summary.json"
+    summary = object_json(path.read_text())
+    menus = list_value(summary["menus"])
+    menus[-1] = menus[0]
+    path.write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match="menus differ"):
+        measure(timing_study, cold=False)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="The actual timing tool records Linux CPU affinity and load")

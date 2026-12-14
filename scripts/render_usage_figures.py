@@ -18,9 +18,9 @@ from numpy.typing import NDArray
 
 from examples import heading_filter, uncertainty_bounds, vertical_progress
 from geometric_safety import CombinedHeadingAssuranceResult, HeadingMotion
-from geometric_safety.demo_utils import sample_trajectory_xy
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M, heading_to_unit_vector, latlon_to_local_xy
 from geometric_safety.vertical import level_at_time_fl
+from scripts.demo_utils import sample_trajectory_xy
 
 BLUE = "#2563b4"
 AMBER = "#ad6b00"
@@ -51,13 +51,13 @@ def radar_canvas(
     origin: str,
     notes: tuple[tuple[str, str], ...],
 ) -> tuple[Figure, Axes]:
-    """Lay out a north-up starting snapshot beside its query declarations."""
+    """Show the initial positions and headings alongside the separation requirement."""
     fig = plt.figure(figsize=(12, 6.8), facecolor=RADAR_BACKGROUND)
     radar = fig.add_axes((0.08, 0.18, 0.54, 0.65), facecolor=RADAR_BACKGROUND)
     brief = fig.add_axes((0.68, 0.19, 0.30, 0.64))
     brief.axis("off")
     fig.suptitle(title, x=0.08, y=0.97, ha="left", fontsize=19, fontweight="bold", color=RADAR_TEXT)
-    fig.text(0.08, 0.87, "STARTING SNAPSHOT  /  NORTH UP", color=RADAR_MUTED, fontsize=10)
+    fig.text(0.08, 0.87, "INITIAL POSITIONS  /  NORTH UP", color=RADAR_MUTED, fontsize=10)
     radar.set(
         xlim=limits_nm[:2], ylim=limits_nm[2:], xlabel=f"East from {origin} (NM)", ylabel=f"North from {origin} (NM)"
     )
@@ -84,7 +84,7 @@ def radar_canvas(
     fig.text(
         0.08,
         0.035,
-        "Blips show starting positions. Arrows show current velocity direction, not travel distance.",
+        "Arrows indicate the initial direction of flight. Their lengths are independent of speed.",
         fontsize=10,
         color=RADAR_MUTED,
     )
@@ -124,18 +124,20 @@ def heading_setup_figure() -> Figure:
     ownship, traffic = heading_filter.example_snapshot()
     targets = heading_filter.CANDIDATE_HEADINGS_DEG
     fig, radar = radar_canvas(
-        "Example 1  /  Choose a heading for A",
+        "Example 1  /  Candidate headings for A",
         (-5, 31, -6, 30),
         "A",
         (
-            ("QUERY", f"5 NM separation over 180 s\nSnapshot time: {ownship.timestamp_s:,.0f} s"),
+            ("SEPARATION REQUIREMENT", f"5 NM separation over 180 s\nInitial time {ownship.timestamp_s:,.0f} s"),
             (
                 "A'S TARGET HEADINGS",
-                f"{targets[0]:03d}° to {targets[-1]:03d}° in {targets[1] - targets[0]}° steps\n"
-                "000° = north; 090° = east\nTurns start now at 3°/s",
+                (
+                    f"{targets[0]:03d}° to {targets[-1]:03d}° in {targets[1] - targets[0]}° steps\n"
+                    "000° north, 090° east\nImmediate turns at 3°/s"
+                ),
             ),
-            ("TRAFFIC", "B: opposing, continues 270°\nC: parallel, continues 090°"),
-            ("FRAME", "A: 51.00°N, 1.40°W\nShared local east/north plane\nAltitude is not used here."),
+            ("TRAFFIC", "B maintains heading 270°\nC maintains heading 090°"),
+            ("FRAME", "A: 51.00°N, 1.40°W\nLocal east/north coordinates\nLateral separation only"),
         ),
     )
     positions: dict[str, tuple[float, float]] = {}
@@ -166,24 +168,28 @@ def uncertainty_setup_figure() -> Figure:
     wider_a_m, wider_b_m = uncertainty_bounds.POSITION_ERROR_BOUNDS_M["wider_position_bounds"]
     a_velocity_kt, b_velocity_kt = uncertainty_bounds.VELOCITY_ERROR_BOUNDS_KT
     fig, radar = radar_canvas(
-        "Example 2  /  Declare the position and velocity errors",
+        "Example 2  /  Position and velocity errors",
         (-6, 12, -4, 12),
         "B",
         (
-            ("QUERY", f"5 NM separation over {uncertainty_bounds.HORIZON_S:g} s\nA - B = (0, 10,000) m"),
             (
-                "FIRST ERROR BUDGET",
-                f"Position: {a_position_m:g} + {b_position_m:g} = {a_position_m + b_position_m:g} m\n"
-                f"Residual velocity: {a_velocity_kt:g} + {b_velocity_kt:g} = {a_velocity_kt + b_velocity_kt:g} kt",
+                "SEPARATION REQUIREMENT",
+                f"5 NM separation over {uncertainty_bounds.HORIZON_S:g} s\nA - B = (0, 10,000) m",
             ),
             (
-                "SECOND ERROR BUDGET",
-                f"Position: {wider_a_m:g} + {wider_b_m:g} = {wider_a_m + wider_b_m:g} m\n"
-                "Same velocity errors and motions",
+                "INITIAL ERROR BOUNDS",
+                (
+                    f"Position: {a_position_m:g} + {b_position_m:g} = {a_position_m + b_position_m:g} m\n"
+                    f"Residual velocity: {a_velocity_kt:g} + {b_velocity_kt:g} = {a_velocity_kt + b_velocity_kt:g} kt"
+                ),
             ),
             (
-                "DECLARATIONS",
-                "Error entries are norm bounds.\nSpeeds are absolute intervals.\nAltitude is not used here.",
+                "LARGER POSITION ERRORS",
+                (f"Position: {wider_a_m:g} + {wider_b_m:g} = {wider_a_m + wider_b_m:g} m\nVelocity errors unchanged"),
+            ),
+            (
+                "ERROR BOUNDS",
+                "Bounds apply to the magnitude\nof each error.\nLateral separation only.",
             ),
         ),
     )
@@ -203,22 +209,24 @@ def vertical_setup_figure() -> Figure:
     vp = vertical_progress
     speed_label = f"{vp.SPEED_MIN_KT:g}-{vp.SPEED_MAX_KT:g} kt"
     fig, radar = radar_canvas(
-        "Example 3  /  A holds level while B climbs",
+        "Example 3  /  A maintains FL100 while B climbs",
         (-8, 48, -15, 21),
         "B",
         (
             (
-                "QUERY",
-                f"5 NM lateral / {vp.REQUIRED_VERTICAL_GAP_FL:g} FL vertical\n"
-                f"Full decision horizon: {vp.HORIZON_S:g} s",
+                "SEPARATION REQUIREMENT",
+                (f"5 NM lateral / {vp.REQUIRED_VERTICAL_GAP_FL:g} FL vertical\nLookahead period: {vp.HORIZON_S:g} s"),
             ),
             (
-                "B'S CLIMB GUARANTEE",
-                f"Start now; ≥{vp.GUARANTEED_RATE_FPM:,.0f} ft/min\nNo overshoot of FL{vp.B_SELECTED_FL:g}\n"
-                f"Remain at FL{vp.B_SELECTED_FL:g} once reached",
+                "ASSUMED CLIMB RATE",
+                (
+                    f"Immediate climb at ≥{vp.GUARANTEED_RATE_FPM:,.0f} ft/min\n"
+                    f"No overshoot of FL{vp.B_SELECTED_FL:g}\n"
+                    f"Remain at FL{vp.B_SELECTED_FL:g} once reached"
+                ),
             ),
             ("SPEED BOUNDS", f"{speed_label} for each aircraft"),
-            ("WITHOUT THAT GUARANTEE", f"Use the lateral-only query\nfor the full {vp.HORIZON_S:g} seconds."),
+            ("WITHOUT A MINIMUM RATE", f"Check lateral separation\nfor the full {vp.HORIZON_S:g} seconds."),
         ),
     )
     east_nm = 60000.0 / NMI_TO_M
@@ -234,7 +242,7 @@ def vertical_setup_figure() -> Figure:
 def nominal_path(
     motion: HeadingMotion, times_s: NDArray[np.float64], start_m: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """Sample one midpoint-speed path for illustration, not the reachable set."""
+    """Draw a trajectory at the midpoint of the specified speed range."""
     return (
         sample_trajectory_xy(
             start_m,
@@ -249,7 +257,7 @@ def nominal_path(
 
 
 def heading_figure() -> Figure:
-    """Show the discrete candidate paths and each pair's actual decision."""
+    """Show the result for each aircraft pair and candidate heading."""
     ownship, traffic = heading_filter.example_snapshot()
     assessments = heading_filter.run_example()
     passing = heading_filter.passing_candidates(assessments)
@@ -257,7 +265,7 @@ def heading_figure() -> Figure:
     grid = fig.add_gridspec(1, 2, width_ratios=(1.1, 1))
     plan = fig.add_subplot(grid[0, 0])
     decisions = fig.add_subplot(grid[0, 1])
-    fig.suptitle("Filter a range of heading choices", x=0.07, ha="left", fontweight="bold", fontsize=19)
+    fig.suptitle("Heading instructions for aircraft A", x=0.07, ha="left", fontweight="bold", fontsize=19)
     times = np.linspace(0.0, 180.0, 181)
     label_offsets = {0.0: (-16, 12), 30.0: (4, 10), 60.0: (10, 5), 90.0: (5, -15)}
     for heading in assessments:
@@ -293,7 +301,7 @@ def heading_figure() -> Figure:
     plan.set_aspect("equal")
     plan.legend(
         handles=[
-            Line2D([], [], color=BLUE, marker="o", label="A: passes both pairs"),
+            Line2D([], [], color=BLUE, marker="o", label="A: retained"),
             Line2D([], [], color=RED, linestyle="--", marker="x", label="A: unresolved"),
             Line2D([], [], color=AMBER, label="B: opposing"),
             Line2D([], [], color=MUTED, label="C: parallel"),
@@ -302,10 +310,10 @@ def heading_figure() -> Figure:
         frameon=False,
         fontsize=10.5,
     )
-    plan.text(0.02, 0.98, "Endpoints show 180 seconds", transform=plan.transAxes, va="top", color=MUTED, fontsize=10)
+    plan.text(0.02, 0.98, "Positions at 180 s", transform=plan.transAxes, va="top", color=MUTED, fontsize=10)
 
     decisions.axis("off")
-    decisions.set_title("Each heading must pass both pairs", loc="left", fontsize=13, fontweight="bold", pad=14)
+    decisions.set_title("Separation from B and C", loc="left", fontsize=13, fontweight="bold", pad=14)
     for x, label in ((0.02, "Target"), (0.48, "B: opposing"), (0.84, "C: parallel")):
         decisions.text(x, 0.92, label, transform=decisions.transAxes, ha="left" if x == 0.02 else "center", color=MUTED)
     for row, (heading, pairs) in enumerate(assessments.items()):
@@ -327,7 +335,7 @@ def heading_figure() -> Figure:
     decisions.text(
         0.02,
         0.02,
-        "Passing headings\n" + ", ".join(f"{heading:03.0f}°" for heading in passing),
+        "Retained headings\n" + ", ".join(f"{heading:03.0f}°" for heading in passing),
         transform=decisions.transAxes,
         color=GREEN,
         fontsize=11,
@@ -337,7 +345,7 @@ def heading_figure() -> Figure:
     fig.text(
         0.07,
         0.025,
-        "Paths show 200 kt; decisions cover 190 to 210 kt. Only the sampled target headings are assessed.",
+        "The paths show flight at 200 kt. Each check covers speeds from 190 to 210 kt for the indicated heading.",
         fontsize=10,
         color=MUTED,
     )
@@ -346,10 +354,10 @@ def heading_figure() -> Figure:
 
 
 def uncertainty_figure() -> Figure:
-    """Zoom into the separation boundary for a common-speed allowed trajectory."""
+    """Show the effect of position and velocity errors at a common speed of 200 kt."""
     results = uncertainty_bounds.run_example()
     fig, axes = plt.subplots(1, 2, figsize=(11, 6.3), facecolor="white")
-    fig.suptitle("The same gap can pass or remain unresolved", x=0.08, ha="left", fontweight="bold", fontsize=19)
+    fig.suptitle("Position of A relative to B after 120 seconds", x=0.08, ha="left", fontweight="bold", fontsize=19)
     east_km = np.linspace(-1.2, 1.2, 401)
     boundary_km = np.sqrt((5 * NMI_TO_M / 1000) ** 2 - east_km**2)
     position_budgets_m = [sum(bounds) for bounds in uncertainty_bounds.POSITION_ERROR_BOUNDS_M.values()]
@@ -360,10 +368,10 @@ def uncertainty_figure() -> Figure:
         ax.add_patch(Circle((0, 10), radius_km, facecolor=BLUE, edgecolor=BLUE, alpha=0.18, linewidth=2))
         ax.add_patch(Circle((0, 10), radius_km, fill=False, edgecolor=BLUE, linewidth=1.8))
         ax.scatter(0, 10, color=INK, s=22, zorder=4)
-        ax.annotate("Nominal A - B", (0, 10), xytext=(10, 8), textcoords="offset points", fontsize=10.5)
+        ax.annotate("A", (0, 10), xytext=(8, 7), textcoords="offset points", fontsize=10.5)
         ax.text(0, 8.88, "Inside 5 NM of B", ha="center", color=RED, fontsize=11)
         ax.text(0, 11.08, f"{result.inflation_m:.2f} m total allowance", ha="center", color=BLUE, fontsize=11)
-        style_axes(ax, f"{position_m:g} m initial relative-position error")
+        style_axes(ax, f"{position_m:g} m initial position error bound")
         ax.set(
             xlim=(-1.2, 1.2),
             ylim=(8.75, 11.25),
@@ -388,15 +396,15 @@ def uncertainty_figure() -> Figure:
     fig.text(
         0.08,
         0.065,
-        f"At {horizon_s:g} s: position error + residual velocity error over {horizon_s:g} s"
-        f" = position error + {velocity_allowance_m:.2f} m.",
+        f"Over {horizon_s:g} s, the relative velocity error adds up to"
+        f" {velocity_allowance_m:.2f} m to the initial position error.",
         fontsize=11,
         color=INK,
     )
     fig.text(
         0.08,
         0.025,
-        "Both aircraft fly at 200 kt here. Circles show additive error bounds, not the full reachable sets.",
+        "The circles show the combined error bounds at 200 kt for both aircraft.",
         fontsize=10,
         color=MUTED,
     )
@@ -418,14 +426,12 @@ def vertical_figure() -> Figure:
     )
     gap_top_fl = vp.A_LEVEL_FL + vp.REQUIRED_VERTICAL_GAP_FL
     fig, (altitude, lateral) = plt.subplots(2, 1, figsize=(11, 7.4), sharex=True, facecolor="white")
-    fig.suptitle(
-        "Guaranteed vertical progress can shorten the lateral check", x=0.08, ha="left", fontweight="bold", fontsize=18
-    )
+    fig.suptitle("Lateral separation during a climb", x=0.08, ha="left", fontweight="bold", fontsize=18)
     altitude.fill_between(times, lower_fl, vp.B_SELECTED_FL, color=AMBER, alpha=0.23)
     altitude.plot(times, lower_fl, color=AMBER, linewidth=2.5)
     altitude.axhline(vp.B_SELECTED_FL, color=AMBER, linewidth=1.5, linestyle="--")
     altitude.axhline(vp.A_LEVEL_FL, color=BLUE, linewidth=2.5)
-    altitude.text(210, 118, f"B: FL{vp.B_SELECTED_FL:g} selected; no overshoot", color=AMBER, fontsize=11)
+    altitude.text(210, 118, f"B levels off at FL{vp.B_SELECTED_FL:g}", color=AMBER, fontsize=11)
     altitude.text(210, 101.5, f"A: level at FL{vp.A_LEVEL_FL:g}", color=BLUE, fontsize=11)
     altitude.annotate(
         "B's remaining band",
@@ -442,7 +448,7 @@ def vertical_figure() -> Figure:
         arrowprops={"arrowstyle": "<->", "color": INK, "lw": 1.5},
     )
     altitude.text(77, 104, f"{vp.REQUIRED_VERTICAL_GAP_FL:g} FL gap\nat {resolution_s:g} s", fontsize=11)
-    style_axes(altitude, f"B progresses at ≥{vp.GUARANTEED_RATE_FPM:,.0f} ft/min until reaching its selected level")
+    style_axes(altitude, f"B climbs at a minimum of {vp.GUARANTEED_RATE_FPM:,.0f} ft/min to FL{vp.B_SELECTED_FL:g}")
     altitude.set(ylim=(97, 124), ylabel="Flight level")
     altitude.set_yticks([vp.A_LEVEL_FL, gap_top_fl, vp.B_SELECTED_FL])
 
@@ -462,10 +468,7 @@ def vertical_figure() -> Figure:
         maximum_km,
         color=MUTED,
         alpha=0.17,
-        label=(
-            "Distances allowed by "
-            f"{vertical_progress.SPEED_MIN_KT:g} to {vertical_progress.SPEED_MAX_KT:g} kt per aircraft"
-        ),
+        label=f"Each aircraft at {vertical_progress.SPEED_MIN_KT:g} to {vertical_progress.SPEED_MAX_KT:g} kt",
     )
     lateral.plot(
         times,
@@ -473,7 +476,7 @@ def vertical_figure() -> Figure:
         color=MUTED,
         linewidth=1.6,
         linestyle="--",
-        label=f"One allowed trajectory: {nominal_speed_kt:g} kt each",
+        label=f"Both aircraft at {nominal_speed_kt:g} kt",
     )
     checked = times <= resolution_s
     lateral.plot(times[checked], minimum_km[checked], color=BLUE, linewidth=3)
@@ -482,7 +485,7 @@ def vertical_figure() -> Figure:
     meeting_time_s = initial_distance_m / nominal_closing_speed_mps
     lateral.scatter(meeting_time_s, 0, color=RED, zorder=4)
     lateral.annotate(
-        f"Paths can meet in plan view\nat about {meeting_time_s:.0f} s",
+        f"Same horizontal position\nafter about {meeting_time_s:.0f} s",
         (meeting_time_s, 0),
         xytext=(335, 24),
         arrowprops={"arrowstyle": "->", "color": RED},
@@ -498,12 +501,12 @@ def vertical_figure() -> Figure:
         color=BLUE,
         fontsize=11,
     )
-    style_axes(lateral, f"Combined check: {result.status}   ·   Full-horizon lateral fallback: {fallback.status}")
+    style_axes(lateral, f"With climb: {result.status}   ·   Lateral separation alone: {fallback.status}")
     lateral.set(
         xlim=(0, vp.HORIZON_S),
         ylim=(-3, float(maximum_km.max()) + 3),
         ylabel="Lateral distance (km)",
-        xlabel="Seconds from the common starting time",
+        xlabel="Elapsed time (s)",
     )
     lateral.set_xticks([0, 60, 120, 240, 360, 480, 600])
     lateral.legend(loc="upper right", frameon=False, fontsize=9)
@@ -513,8 +516,7 @@ def vertical_figure() -> Figure:
     fig.text(
         0.08,
         0.025,
-        f"Blue shading: check lateral separation through {resolution_s:g} s."
-        " The declared climb then provides the vertical gap.",
+        f"The shaded interval covers the first {resolution_s:g} s. Vertical separation is assured thereafter.",
         fontsize=10,
         color=MUTED,
     )

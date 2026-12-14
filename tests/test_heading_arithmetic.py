@@ -9,13 +9,14 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
+from geometric_safety._motion import prepare_turn
 from geometric_safety.heading import HeadingMotion, _turn_angle_deg, certify_heading_separation
 from geometric_safety.relevant_aircraft import _catch_up_projection_interval_with_turns_local, _turn_displacement_basis
-from geometric_safety.util import KT_TO_MPS, heading_diff
+from geometric_safety.util import KT_TO_MPS, heading_diff, heading_to_unit_vector
 
 
 def _exact_shortest_difference(h1: float, h2: float) -> Fraction:
-    difference = (Fraction.from_float(h2) - Fraction.from_float(h1)) % 360
+    difference = (Fraction(h2) - Fraction(h1)) % 360
     return difference - 360 if difference >= 180 else difference
 
 
@@ -54,6 +55,45 @@ def _fastmath_caller(h1: float, h2: float, abs_diff: bool = False) -> float:
     return heading_diff(h1, h2, abs_diff)
 
 
+@pytest.mark.parametrize("integer", [int, np.int64, np.uint64])
+def test_integer_headings_preserve_a_right_turn_near_the_half_turn(integer: type[int] | type[np.integer]) -> None:
+    start, target = integer(9007199254741321), integer(9007199254741500)
+    assert int(start) % 360 == 1
+    assert int(target) % 360 == 180
+    assert float(start) % 360 == 0
+    assert prepare_turn(start, target, 1.0) == prepare_turn(1.0, 180.0, 1.0)
+    np.testing.assert_array_equal(heading_to_unit_vector(start), heading_to_unit_vector(1.0))
+
+
+def test_integer_heading_conversion_preserves_a_collision_in_a_right_turn() -> None:
+    motion = HeadingMotion(
+        heading0_deg=9007199254741321,
+        target_heading_deg=9007199254741500,
+        turn_rate_deg_s=1.0,
+        speed_min_mps=150.0,
+        speed_max_mps=150.0,
+    )
+    assert _turn_angle_deg(motion) == 179.0
+    # From 001° to 091° in 90 s. A left turn would miss B by several kilometres.
+    radius = 150.0 / math.radians(1.0)
+    start, end = math.radians(1.0), math.radians(91.0)
+    position = (radius * (math.cos(end) - math.cos(start)), radius * (math.sin(start) - math.sin(end)))
+    stopped = HeadingMotion(heading0_deg=0, target_heading_deg=0, turn_rate_deg_s=0, speed_min_mps=0, speed_max_mps=0)
+    result = certify_heading_separation(position, motion, stopped, horizon_s=90.0, separation_threshold_m=1.0)
+    assert result.status == "unresolved"
+
+
+@pytest.mark.skipif(np.finfo(np.longdouble).nmant == 52, reason="longdouble has binary64 precision")
+def test_extended_precision_target_cannot_round_onto_a_left_turn() -> None:
+    target = np.nextafter(np.longdouble(180), np.longdouble(0))
+    assert target < 180
+    assert float(target) == 180
+    with pytest.raises(ValueError, match=r"target_heading_deg.*binary64"):
+        HeadingMotion(
+            heading0_deg=0.0, target_heading_deg=target, turn_rate_deg_s=1.0, speed_min_mps=150.0, speed_max_mps=150.0
+        )
+
+
 @pytest.mark.parametrize(("h1", "h2"), _boundary_cases())
 def test_shortest_difference_preserves_exact_binary64_side_and_fastmath_parity(h1: float, h2: float) -> None:
     exact = _exact_shortest_difference(h1, h2)
@@ -65,7 +105,7 @@ def test_shortest_difference_preserves_exact_binary64_side_and_fastmath_parity(h
         assert result > 0.0
     else:
         assert result < 0.0
-    assert abs(Fraction.from_float(result) - exact) <= Fraction.from_float(math.ulp(float(exact)))
+    assert abs(Fraction(result) - exact) <= Fraction(math.ulp(float(exact)))
     assert _fastmath_caller(h1, h2) == result
     assert heading_diff(h1, h2, True) == abs(result)
     assert _fastmath_caller(h1, h2, True) == abs(result)

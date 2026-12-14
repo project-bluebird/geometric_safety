@@ -16,9 +16,9 @@ import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 
-from geometric_safety.demo_utils import sample_trajectory_xy, speed_segment_at_time
 from geometric_safety.util import KT_TO_MPS, M_TO_NMI, NMI_TO_M
 from geometric_safety.vertical import level_at_time_fl, time_to_vertical_overlap_resolution
+from scripts.demo_utils import sample_trajectory_xy, speed_segment_at_time
 
 COLOR_A = "#2563eb"
 COLOR_B = "#111827"

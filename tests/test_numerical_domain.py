@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety._intervals import _interval_local_lipschitz_mps
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.heading import HeadingMotion, certify_heading_separation
+from geometric_safety.util import KT_TO_MPS
 
 
 def _stationary() -> HeadingMotion:
@@ -21,8 +24,12 @@ def _stationary() -> HeadingMotion:
 
 
 def test_distinct_subpicosecond_interval_has_nonzero_lipschitz_bound() -> None:
-    assert ra._interval_local_lipschitz_mps(
-        0.0, 90.0, 9e14, 1e12, 1e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1e-13, 1e12
+    assert _interval_local_lipschitz_mps(
+        Motion(prepare_turn(0.0, 90.0, 9e14), 1e12, 1e12),
+        Motion(prepare_turn(0.0, 0.0, 0.0), 0.0, 0.0),
+        0.0,
+        1e-13,
+        1e12,
     ) == pytest.approx(1e12)
 
 
@@ -55,7 +62,7 @@ def test_subpicosecond_midpoint_collision_is_not_certified(interface: bool) -> N
             np.array(position),
             0.0,
             90.0,
-            speed / ra.KT_TO_MPS,
+            speed / KT_TO_MPS,
             rate,
             0.0,
             0.0,
@@ -88,7 +95,7 @@ def test_directional_guard_loss_is_outside_supported_domain() -> None:
             np.array(position),
             a.heading0_deg,
             a.target_heading_deg,
-            300.0 / ra.KT_TO_MPS,
+            300.0 / KT_TO_MPS,
             1.0,
             0.0,
             0.0,
@@ -110,6 +117,47 @@ def test_numerical_domain_retains_guard_resolution() -> None:
     assert not ra._geometry_within_numerical_domain(np.array([outside, 0.0]), 0.0, limit)
     assert not ra._geometry_within_numerical_domain(np.zeros(2), 0.0, outside)
     assert not ra._geometry_within_numerical_domain(np.array([0.75 * limit, 0.0]), 0.5 * limit, 1.0)
+
+
+def test_cached_straight_hull_cannot_hide_excessive_travel() -> None:
+    # A is 2 km ahead. The supplied speeds differ by one ulp in knots
+    # but coincide after conversion to m/s. Over this horizon B overtakes A.
+    a_speed, b_speed = math.nextafter(500.0, 0.0), 500.0
+    horizon = float(2**56)
+    with mp.workdps(80):
+        assert (mp.mpf(b_speed) - mp.mpf(a_speed)) * 1852 * horizon / 3600 > 2000
+    position = np.array([0.0, 2000.0])
+    args = (0.0, 0.0, 0.0, a_speed, 0.0, 0.0, 0.0, b_speed, 1000.0, 0.0)
+    hull = ra.compute_relative_velocity_hull(0.0, a_speed, 0.0, b_speed, 0.0, horizon)
+    for cached in (None, hull):
+        safe, distance, time_s = ra.catch_up_projection_interval(*args, horizon, position, cached)
+        assert not safe
+        assert math.isnan(distance)
+        assert math.isnan(time_s)
+
+    short = ra.compute_relative_velocity_hull(0.0, a_speed, 0.0, b_speed, 0.0, 600.0)
+    direct = ra.catch_up_projection_interval(*args, 600.0, position)
+    assert direct[0]
+    assert ra.catch_up_projection_interval(*args, 600.0, position, short) == direct
+
+
+@pytest.mark.parametrize("travel_allowance", [99.0, 100.0, 125.0])
+def test_turn_domain_uses_the_declared_maximum_travel(travel_allowance: float) -> None:
+    # The turning aircraft travels at most 100 m. Its speed range cannot
+    # introduce any travel for the stationary aircraft.
+    a = HeadingMotion(
+        heading0_deg=0.0, target_heading_deg=45.0, turn_rate_deg_s=3.0, speed_min_mps=0.0, speed_max_mps=100.0
+    )
+    gap = ra.NUMERICAL_GEOMETRY_LIMIT_M - travel_allowance
+    result = certify_heading_separation((0.0, gap), a, _stationary(), separation_threshold_m=9260.0, horizon_s=1.0)
+    if travel_allowance < 100.0:
+        assert result.status == "unresolved"
+        assert result.reason == "geometry or envelope exceeds numerical range"
+        assert result.base_min_distance_m is None
+    else:
+        assert result.status == "certified_safe"
+        assert result.base_closest_time_s == 0.0
+        assert result.base_min_distance_m == pytest.approx(gap, abs=1e-8)
 
 
 @pytest.mark.parametrize("outside", [False, True])
@@ -164,7 +212,7 @@ def test_core_domain_refusal_has_unavailable_diagnostics(envelope: bool) -> None
         np.array([math.nextafter(ra.NUMERICAL_GEOMETRY_LIMIT_M, math.inf), 0.0]),
         0.0,
         1.0,
-        300.0 / ra.KT_TO_MPS,
+        300.0 / KT_TO_MPS,
         1.0,
         0.0,
         0.0,
@@ -195,7 +243,7 @@ def test_nonprogressing_timestamp_split_fails_closed(minimum_interval_s: float) 
         "rel_pos0": np.array([-0.75 * horizon_s * speed_mps, 1.0]),
         "a_heading0_deg": 89.0,
         "a_target_heading_deg": 90.0,
-        "a_speed_kt": speed_mps / ra.KT_TO_MPS,
+        "a_speed_kt": speed_mps / KT_TO_MPS,
         "a_turn_rate_deg_sec": 1.0,
         "b_heading0_deg": 0.0,
         "b_target_heading_deg": 0.0,

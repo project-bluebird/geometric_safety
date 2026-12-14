@@ -20,14 +20,14 @@ from paper.numerical_validation import TurnCase, python_function, require_solver
 
 
 def test_missing_directional_hook_is_rejected() -> None:
-    source = inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
+    source = inspect.getsource(python_function(ra._solve_turns))
     renamed = source.replace("directional_lower_bound_m", "renamed_directional_bound")
     with pytest.raises(RuntimeError, match=r"directional.*hook|hook.*directional"):
         directional.instrument_solver(renamed)
 
 
 def test_duplicate_directional_hook_is_rejected() -> None:
-    source = inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
+    source = inspect.getsource(python_function(ra._solve_turns))
 
     class DuplicateHook(ast.NodeTransformer):
         def visit_Assign(self, node: ast.Assign) -> ast.Assign | list[ast.stmt]:
@@ -44,7 +44,7 @@ def test_duplicate_directional_hook_is_rejected() -> None:
 
 @pytest.mark.parametrize("copies", [0, 2])
 def test_directional_comparison_hook_count_is_checked(copies: int) -> None:
-    source = inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
+    source = inspect.getsource(python_function(ra._solve_turns))
 
     class ChangeComparisonCount(ast.NodeTransformer):
         def visit_If(self, node: ast.If) -> ast.If | list[ast.stmt]:
@@ -289,7 +289,7 @@ def test_scalar_hook_check_survives_optimisation() -> None:
         """
         import inspect
         from paper import run_turn_numerics as v
-        source = inspect.getsource(v.python_function(v.ra._catch_up_projection_interval_with_turns_local))
+        source = inspect.getsource(v.python_function(v.ra._solve_turns))
         source = source.replace('TURN_CERT_FP_GUARD_M', 'renamed_numerical_guard')
         v.instrument_solver(source)
         """

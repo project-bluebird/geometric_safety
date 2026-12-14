@@ -199,24 +199,30 @@ def summarise(directory: Path) -> dict[str, WidthSummary]:
     lines = [
         "# Fixed heading-screening study",
         "",
-        f"All {len(outcomes)} predeclared candidate queries were evaluated. Counts are per query, "
-        "not independent operational encounters. "
-        f"Reference classifications require a {settings.margin_m:g} m exclusion band "
-        f"and decisive outcomes are checked at {settings.digits} and {settings.recheck_digits} digits. "
-        "The reference is numerical, not validated interval arithmetic.",
+        (
+            f"All {len(outcomes)} predeclared candidate queries were evaluated. Counts are per query, "
+            "not independent operational encounters. "
+            f"Reference classifications require a {settings.margin_m:g} m exclusion band "
+            f"and decisive outcomes are checked at {settings.digits} and {settings.recheck_digits} digits. "
+            "The reference is numerical, not validated interval arithmetic."
+        ),
         "",
         f"Accepted queries with unresolved constant-speed references: {len(constant_accepted_unresolved)}.",
-        f"Accepted queries with unresolved varying-speed references: {len(accepted_unresolved)}. "
-        "Such acceptances lack decisive reference verification; they are not demonstrated conflicts.",
+        (
+            f"Accepted queries with unresolved varying-speed references: {len(accepted_unresolved)}. "
+            "Such acceptances lack decisive reference verification; they are not demonstrated conflicts."
+        ),
         "The varying-speed acceptance set matches the reference-separated set."
         if exact_agreement
         else "The varying-speed acceptance set differs from the reference-separated set.",
         "",
-        "| Speed half-width (kt) | Queries | Nominal accepted | Constant accepted | Varying accepted | "
-        "Varying reference separated | Varying reference unresolved | Constant accepted / reference unresolved | "
-        "Varying accepted / reference unresolved | "
-        "Constant separated / varying conflict | "
-        "Reference separated / library withheld |",
+        (
+            "| Speed half-width (kt) | Queries | Nominal accepted | Constant accepted | Varying accepted | "
+            "Varying reference separated | Varying reference unresolved | Constant accepted / reference unresolved | "
+            "Varying accepted / reference unresolved | "
+            "Constant separated / varying conflict | "
+            "Reference separated / library withheld |"
+        ),
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     lines.extend(
@@ -230,9 +236,11 @@ def summarise(directory: Path) -> dict[str, WidthSummary]:
     lines.extend(
         [
             "",
-            "The last two columns distinguish witnessed execution-class differences from library conservatism. "
-            "Unresolved references establish neither. Complete traffic menus and all case identifiers are in "
-            "summary.json; results.jsonl retains the individual brackets and attainable profiles.",
+            (
+                "The last two columns distinguish witnessed execution-class differences from library conservatism. "
+                "Unresolved references establish neither. Complete traffic menus and all case identifiers are in "
+                "summary.json; results.jsonl retains the individual brackets and attainable profiles."
+            ),
             "",
         ]
     )

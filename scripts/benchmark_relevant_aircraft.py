@@ -5,9 +5,7 @@ Benchmark isolated lateral-solver timings.
 Measures warm-path latency of `catch_up_projection_interval_with_turns` across a few
 representative scenarios and a random mixed-turn sweep.
 
-Run with:
-    uv run --locked python scripts/benchmark_relevant_aircraft.py
-    uv run --locked python scripts/benchmark_relevant_aircraft.py --random-cases 5000
+Run with ``uv run -m scripts.benchmark_relevant_aircraft --random-cases 5000``.
 """
 
 from __future__ import annotations
@@ -15,15 +13,20 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import statistics
+import sys
 import time
 import typing
 
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety._instrumentation import copy_python_function, counted_python_function
-from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, NMI_TO_M, RAD_TO_DEG
+from geometric_safety.util import NMI_TO_M
+from paper.evaluation import fixed_time_benchmark_inputs
+from paper.instrumentation import copy_python_function, counted_turn_solver
+from paper.isolated_worker import run_isolated
+from scripts.scenarios import local_xy_to_latlon
 
 
 @dataclass(frozen=True)
@@ -31,39 +34,11 @@ class Scenario:
     """One isolated lateral-solver benchmark case."""
 
     name: str
-    kwargs: TurnAwareKwargs
+    kwargs: ra.TurnInputs
     reps: int
 
 
-class TurnAwareKwargs(typing.TypedDict):
-    """Keyword arguments for `catch_up_projection_interval_with_turns`."""
-
-    a_lat: float
-    a_lon: float
-    a_heading0_deg: float
-    a_target_heading_deg: float
-    a_speed_kt: float
-    a_turn_rate_deg_sec: float
-    b_lat: float
-    b_lon: float
-    b_heading0_deg: float
-    b_target_heading_deg: float
-    b_speed_kt: float
-    b_turn_rate_deg_sec: float
-    separation_threshold_m: float
-    speed_diff_kt: float
-    projection_time_s: float
-
-
-def local_xy_to_latlon(east_m: float, north_m: float, ref_lat: float, ref_lon: float) -> tuple[float, float]:
-    """Convert a local east/north offset back into latitude/longitude."""
-    ref_lat_rad = ref_lat * DEG_TO_RAD
-    lat = ref_lat + (north_m / EARTH_RADIUS_IN_METERS) * RAD_TO_DEG
-    lon = ref_lon + (east_m / (EARTH_RADIUS_IN_METERS * math.cos(ref_lat_rad))) * RAD_TO_DEG
-    return lat, lon
-
-
-def run_turn_aware(kwargs: TurnAwareKwargs) -> tuple[bool, float, float]:
+def run_turn_aware(kwargs: ra.TurnInputs) -> tuple[bool, float, float]:
     """Call the compiled turn-aware lateral solver with typed kwargs."""
     return ra.catch_up_projection_interval_with_turns(**kwargs)
 
@@ -85,16 +60,14 @@ def benchmark_microseconds(
     return statistics.mean(samples_us), statistics.median(samples_us), max(samples_us)
 
 
-def count_fixed_time_evals(kwargs: TurnAwareKwargs) -> tuple[int, tuple[bool, float, float]]:
+def count_fixed_time_evals(kwargs: ra.TurnInputs) -> tuple[int, tuple[bool, float, float]]:
     """Count fixed-time samples in the local solver's Python control flow.
 
     Geometry helpers remain compiled. Counts may differ from the fully compiled
     path near floating-point decision boundaries; benchmark decisions, diagnostics
     and timings are obtained separately from the compiled public solver.
     """
-    local_core, counter = counted_python_function(
-        ra._catch_up_projection_interval_with_turns_local, "_sample_relative_hull_at_time"
-    )
+    local_core, counter = counted_turn_solver(ra._catch_up_projection_interval_with_turns_local)
     public = copy_python_function(
         ra.catch_up_projection_interval_with_turns, {"_catch_up_projection_interval_with_turns_local": local_core}
     )
@@ -212,20 +185,8 @@ def run_isolated_benchmarks(random_cases: int) -> None:
     for scenario in scenarios:
         run_turn_aware(scenario.kwargs)
 
-    ra._min_distance_to_relative_hull_at_time(
-        rel_pos0=np.array([1000.0, -2000.0], dtype=np.float64),
-        a_heading0_deg=0.0,
-        a_target_heading_deg=30.0,
-        a_turn_rate_deg_sec=3.0,
-        a_min_speed_mps=150.0,
-        a_max_speed_mps=180.0,
-        b_heading0_deg=180.0,
-        b_target_heading_deg=180.0,
-        b_turn_rate_deg_sec=0.0,
-        b_min_speed_mps=140.0,
-        b_max_speed_mps=170.0,
-        t_s=30.0,
-    )
+    inner_kwargs = fixed_time_benchmark_inputs()
+    ra._min_distance_to_relative_hull_at_time(**inner_kwargs)
 
     print("=" * 88)
     print("Isolated Lateral-Solver Benchmarks")
@@ -238,7 +199,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
         fixed_time_evals, _ = count_fixed_time_evals(scenario.kwargs)
         result = run_turn_aware(scenario.kwargs)
         mean_us, median_us, max_us = benchmark_microseconds(
-            typing.cast(typing.Callable[..., object], ra.catch_up_projection_interval_with_turns),
+            ra.catch_up_projection_interval_with_turns,
             scenario.kwargs,
             scenario.reps,
         )
@@ -247,22 +208,8 @@ def run_isolated_benchmarks(random_cases: int) -> None:
             f"{fixed_time_evals}, {mean_us:.2f}, {median_us:.2f}, {max_us:.2f}"
         )
 
-    inner_kwargs: dict[str, object] = {
-        "rel_pos0": np.array([5000.0, -7000.0], dtype=np.float64),
-        "a_heading0_deg": 10.0,
-        "a_target_heading_deg": 60.0,
-        "a_turn_rate_deg_sec": 2.5,
-        "a_min_speed_mps": 150.0,
-        "a_max_speed_mps": 180.0,
-        "b_heading0_deg": 240.0,
-        "b_target_heading_deg": 210.0,
-        "b_turn_rate_deg_sec": 1.5,
-        "b_min_speed_mps": 120.0,
-        "b_max_speed_mps": 160.0,
-        "t_s": 45.0,
-    }
     mean_us, median_us, max_us = benchmark_microseconds(ra._min_distance_to_relative_hull_at_time, inner_kwargs, 30000)
-    print("\nInner fixed-time distance evaluation")
+    print("\nFixed-time distance evaluation (warm Python call)")
     print(f"mean_us={mean_us:.2f}, median_us={median_us:.2f}, max_us={max_us:.2f}")
 
     rng = np.random.default_rng(12345)
@@ -284,7 +231,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
         if rng.random() < 0.35:
             b_turn = 0.0
 
-        kwargs = {
+        kwargs: ra.TurnInputs = {
             "a_lat": a_lat,
             "a_lon": a_lon,
             "a_heading0_deg": a_h0,
@@ -302,7 +249,7 @@ def run_isolated_benchmarks(random_cases: int) -> None:
             "projection_time_s": float(rng.choice(np.array([300.0, 600.0, 900.0, 1200.0]))),
         }
         start = time.perf_counter()
-        is_safe, *_ = run_turn_aware(typing.cast(TurnAwareKwargs, kwargs))
+        is_safe, *_ = run_turn_aware(kwargs)
         random_timings_us.append((time.perf_counter() - start) * 1e6)
         random_results["safe" if is_safe else "unsafe"] += 1
 
@@ -342,4 +289,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("scripts.benchmark_relevant_aircraft", sys.argv[1:], Path(__file__).resolve().parents[1])

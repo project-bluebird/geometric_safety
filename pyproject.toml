@@ -3,7 +3,6 @@ authors = [
   {name = "George De Ath", email = "g.de.ath@exeter.ac.uk"},
 ]
 dependencies = [
-  "matplotlib>=3.10.9",
   "numba>=0.65.1",
   "numpy>=2.4.4",
   "scipy>=1.17.1",
@@ -11,10 +10,13 @@ dependencies = [
 description = "Geometric reachability-based safety filtering for air traffic control"
 license = "MIT"
 name = "geometric_safety"
-requires-python = ">=3.13,<3.14"
-version = "0.4.1"
+readme = "README.md"
+requires-python = ">=3.13,<3.15"
+version = "0.5.0.dev0"
 
 [project.urls]
+Documentation = "https://github.com/project-bluebird/geometric_safety#readme"
+Issues = "https://github.com/project-bluebird/geometric_safety/issues"
 Repository = "https://github.com/project-bluebird/geometric_safety"
 
 [dependency-groups]
@@ -23,12 +25,13 @@ browser = ["playwright>=1.64.0"]
 dev = [
   "httpx>=0.28.1",
   "jupyter>=1.1.1",
+  "matplotlib>=3.10.9",
   "mpmath>=1.4.1",
   "pyright>=1.1.414",
   "pytest>=9.0.3",
   "pytest-xdist>=3.8.0",
-  "ruff>=0.15.12",
-  "ty>=0.0.32",
+  "ruff>=0.17.7",
+  "ty>=1.4.0",
 ]
 
 [build-system]

@@ -2,7 +2,8 @@
 
 These tools check the lateral geometry and compare complete package versions.
 Run them from the repository root. The tests and numerical audit need the
-development dependencies installed by `uv sync --locked`. Each pytest run uses
+development dependencies installed by `uv sync --locked`. The full test suite
+also uses the `apps` and `browser` groups. Each pytest run uses
 a fresh Numba cache, because persistent compiled callers can retain an older
 version of an imported helper.
 
@@ -14,7 +15,8 @@ Directional benchmarks also verify their input file across this interval.
 ## Independent numerical reference
 
 ```bash
-uv run --locked pytest tests/ paper/tests/
+uv sync --locked --group apps --group browser
+uv run --locked --no-sync pytest tests/ paper/tests/
 uv run --locked python -m paper.validate_performance_numerics \
   --output numerical_reference.json
 ```
@@ -38,7 +40,10 @@ bound for every supported input.
 directional calculation disabled. It has independent calibration and
 validation seeds. Its threshold probes include each candidate guard, and its
 report counts completed production-parity checks. Neither audit changes the
-production numerical guard.
+production numerical guard. The scalar audit saves both the instrumented
+solver and its input adapter in `instrumented_solver.py`. With the matching
+package on the Python path, its `traced_turn_solver` accepts the same knot
+inputs as the production adapter, plus `study_trace` and `study_guard`.
 
 To run that separate scalar calibration and held-out validation:
 
@@ -61,7 +66,9 @@ numerical libraries. Compilation, input preparation and interprocess
 communication are outside the timed regions. It reports the core called
 from Python and from a compiled wrapper, plus the heading interface with and
 without constructing its motion objects. A separate measurement calls the
-core with the interface's enclosing intervals and inflated threshold.
+initial enclosure check with the threshold already inflated. The timed call
+uses prepared motions, each with its own speed limits. Archived versions
+that use the knot solver receive precomputed intervals.
 
 ## Comparing the scalar library and the current package
 
@@ -69,7 +76,9 @@ The Linux benchmark uses CPU affinity and records both wall and thread CPU
 time. Set `--cpu` to an available logical CPU. Affinity does not reserve it.
 The scalar reference is fixed at commit
 `9b7869d363286e69aa45471c11d13b83861320e9`, for which the regression controls
-are defined.
+are defined. A shallow or single-branch checkout may lack that commit.
+If `git cat-file -e 9b7869d363286e69aa45471c11d13b83861320e9^{commit}` fails,
+fetch the reference with `git fetch origin 9b7869d363286e69aa45471c11d13b83861320e9`.
 
 Prepare a fresh output directory, the reference package and an installed wheel:
 
@@ -117,11 +126,11 @@ interpreting these measurements. They describe synthetic inputs, not a
 runtime guarantee or operational traffic.
 
 The core assumes constant speeds through turns. The heading interface covers
-arbitrary bounded speed profiles. It first tests an enlarged constant-speed
-enclosure, then attempts a direct speed-profile refinement for eligible
-unresolved turning queries. The effective-core measurement covers only the
-first calculation: its comparison with the interface includes any refinement
-work, not just wrapper overhead. The report checks that the interface preserves
+arbitrary bounded speed profiles. It first checks the constant-speed hull
+with a displacement allowance, then attempts a direct speed-profile
+refinement for eligible unresolved turns. The effective-core measurement
+covers only the first calculation. The difference in cost includes any
+refinement work. The report checks that the interface preserves
 effective-core acceptances and records additional acceptances separately.
 
 ## Comparing directional modes
@@ -167,6 +176,17 @@ additional baseline:
 uv run --locked python -m paper.summarise_performance \
   --results /path/to/timing/results.json --cases /path/to/timing/cases.json \
   --output /path/to/report
+```
+
+When comparing different displacement bounds, inspect the decision changes
+in the matched report and the case IDs in `checks.repair_changes` in
+`results.json`. Check any new acceptances against an independent reference.
+
+For changes that should preserve the same displacement bounds, use the
+stricter parity check. It requires identical `inflation_m` values even when
+both versions reach the same decision.
+
+```bash
 uv run --locked python -m paper.validate_performance_parity \
   --cases /path/to/timing/cases.json \
   --baseline /path/to/baseline --candidate /path/to/candidate \

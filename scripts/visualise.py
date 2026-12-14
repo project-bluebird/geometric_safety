@@ -1,7 +1,7 @@
 """Matplotlib drawing functions and standalone demo entrypoint.
 
-Run with ``uv run --locked python scripts/visualise.py heatmap`` or
-``uv run --locked python scripts/visualise.py turns``.
+Run with ``uv run -m scripts.visualise heatmap`` or
+``uv run -m scripts.visualise turns``.
 """
 
 from __future__ import annotations
@@ -12,17 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numba
 import numpy as np
 
-from geometric_safety.demo_utils import (
-    TURN_DEMO_SCENARIOS,
-    corridor_polygon,
-    envelope_distance_curve,
-    heading_summary,
-    local_xy_to_latlon,
-    sample_trajectory_xy,
-    speed_bounds_mps,
-    speed_segment_at_time,
-    turn_duration_s,
-)
+from geometric_safety._motion import Motion, prepare_turn
 from geometric_safety.relevant_aircraft import (
     _relative_position_hull_at_time,
     catch_up_projection_interval_with_turns,
@@ -36,7 +26,17 @@ from geometric_safety.util import (
     closest_point_on_convex_polygon,
     heading_to_unit_vector,
     latlon_to_local_xy,
+    speed_bounds_mps,
 )
+from scripts.demo_utils import (
+    corridor_polygon,
+    envelope_distance_curve,
+    heading_summary,
+    sample_trajectory_xy,
+    speed_segment_at_time,
+    turn_duration_s,
+)
+from scripts.scenarios import TURN_DEMO_SCENARIOS, local_xy_to_latlon
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -270,7 +270,7 @@ if __name__ == "__main__":
             )
 
             traj_sample_count = min(361, max(161, int(spatial_focus_end_s / 1.5) + 1))
-            traj_times_s = np.linspace(0.0, spatial_focus_end_s, traj_sample_count)
+            traj_times_s = np.linspace(0.0, spatial_focus_end_s, traj_sample_count, dtype=np.float64)
             if 0.0 < closest_time < spatial_focus_end_s:
                 traj_times_s = np.unique(np.concatenate((traj_times_s, np.asarray([closest_time], dtype=np.float64))))
 
@@ -286,20 +286,9 @@ if __name__ == "__main__":
             if 0.0 < closest_time < proj_s:
                 curve_times_s = np.unique(np.concatenate((curve_times_s, np.asarray([closest_time], dtype=np.float64))))
 
-            envelope_distances_m = envelope_distance_curve(
-                rel_pos0=rel_pos0,
-                a_heading0_deg=a_h0,
-                a_target_heading_deg=a_ht,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_h0,
-                b_target_heading_deg=b_ht,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                times_s=curve_times_s,
-            )
+            a_motion = Motion(prepare_turn(a_h0, a_ht, a_turn_rate_deg_sec), a_min_speed_mps, a_max_speed_mps)
+            b_motion = Motion(prepare_turn(b_h0, b_ht, b_turn_rate_deg_sec), b_min_speed_mps, b_max_speed_mps)
+            envelope_distances_m = envelope_distance_curve(rel_pos0, a_motion, b_motion, curve_times_s)
             a_curve_nom = sample_trajectory_xy(a_xy0, a_h0, a_ht, a_nom_speed_mps, a_turn_rate_deg_sec, curve_times_s)
             b_curve_nom = sample_trajectory_xy(b_xy0, b_h0, b_ht, b_nom_speed_mps, b_turn_rate_deg_sec, curve_times_s)
             nominal_distances_m = np.linalg.norm(a_curve_nom - b_curve_nom, axis=1)
@@ -315,20 +304,7 @@ if __name__ == "__main__":
             b_pos_min, b_pos_nom, b_pos_max = speed_segment_at_time(
                 b_xy0, b_h0, b_ht, b_turn_rate_deg_sec, b_nom_speed_mps, b_min_speed_mps, b_max_speed_mps, closest_time
             )
-            rel_hull = _relative_position_hull_at_time(
-                rel_pos0=rel_pos0,
-                a_heading0_deg=a_h0,
-                a_target_heading_deg=a_ht,
-                a_turn_rate_deg_sec=a_turn_rate_deg_sec,
-                a_min_speed_mps=a_min_speed_mps,
-                a_max_speed_mps=a_max_speed_mps,
-                b_heading0_deg=b_h0,
-                b_target_heading_deg=b_ht,
-                b_turn_rate_deg_sec=b_turn_rate_deg_sec,
-                b_min_speed_mps=b_min_speed_mps,
-                b_max_speed_mps=b_max_speed_mps,
-                t_s=closest_time,
-            )
+            rel_hull = _relative_position_hull_at_time(rel_pos0, a_motion, b_motion, closest_time)
             origin = np.zeros(2, dtype=np.float64)
             rel_nom = a_pos_nom - b_pos_nom  # pyright: ignore[reportOperatorIssue]
             rel_closest_point, _ = closest_point_on_convex_polygon(origin, rel_hull)

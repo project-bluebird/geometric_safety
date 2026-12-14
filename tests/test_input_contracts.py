@@ -11,13 +11,14 @@ import numpy as np
 import pytest
 
 from geometric_safety import (
+    RealScalar,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
     catch_up_projection_interval_with_turns_and_vertical,
     catch_up_projection_interval_with_vertical,
     relevant_aircraft as ra,
 )
-from geometric_safety._instrumentation import python_function
+from geometric_safety._motion import heading_at_time_deg, prepare_turn
 from geometric_safety.util import EARTH_RADIUS_IN_METERS, KT_TO_MPS, convex_hull, latlon_to_local_xy
 from geometric_safety.vertical import (
     level_at_time_fl,
@@ -25,8 +26,8 @@ from geometric_safety.vertical import (
     vertical_band_gap_fl,
     vertical_bands_are_resolved,
 )
+from paper.instrumentation import python_function
 
-type RealScalar = float | np.integer | np.floating
 type LegacyKind = Literal["straight", "turning", "straight_vertical", "turning_vertical"]
 type LegacyResult = tuple[bool, float, float] | tuple[bool, float, float, float]
 
@@ -115,9 +116,58 @@ def test_negative_width_cannot_certify_a_reachable_conflict() -> None:
     assert math.isnan(result[2])
 
 
+def test_turning_speed_interval_above_numerical_range_is_rejected() -> None:
+    with np.errstate(over="raise"):
+        safe, distance, time = _legacy("turning", a_speed_kt=1e308, speed_diff_kt=1e308)
+    assert not safe
+    assert math.isnan(distance)
+    assert math.isnan(time)
+
+
 def test_integer_envelope_matches_float_on_exported_turn_api() -> None:
     expected = _legacy("turning", turn_speed_schedule_uncertainty_kt=10.0)
     assert _legacy("turning", turn_speed_schedule_uncertainty_kt=10) == expected
+
+
+def test_single_precision_speed_endpoints_include_the_upper_speed() -> None:
+    # This width disappears if added at single precision. Over 600 seconds
+    # the fastest permitted aircraft closes another 3 mm, crossing the limit.
+    distance_m = 9260.002 + 300.0 * KT_TO_MPS * 600.0
+    width = np.float32(0.00001)
+    expected = distance_m - (300.0 + float(width)) * KT_TO_MPS * 600.0
+    assert expected < 9260.0
+    safe, distance, time = _legacy(
+        "straight",
+        a_lat=0.0,
+        b_lat=math.degrees(distance_m / EARTH_RADIUS_IN_METERS),
+        a_heading=0.0,
+        b_heading=0.0,
+        a_speed_kt=np.float32(300.0),
+        b_speed_kt=0.0,
+        speed_diff_kt=width,
+        separation_threshold_m=9260.0,
+        projection_time_s=600.0,
+    )
+    assert not safe
+    assert distance == pytest.approx(expected, abs=1e-7)
+    assert time == 600.0
+
+
+def test_large_grid_cannot_create_vertical_separation_between_stationary_levels() -> None:
+    grid = 2**62 + 1
+    assert vertical_band_gap_fl(-1.0, -1.0, 1.0, 1.0, rounded=grid) == 0.0
+    assert time_to_vertical_overlap_resolution(-1.0, -1.0, 1.0, 1.0, rounded=grid) == -1.0
+    result = _legacy(
+        "turning_vertical",
+        b_lat=51.0,
+        a_current_fl=-1.0,
+        a_selected_fl=-1.0,
+        b_current_fl=1.0,
+        b_selected_fl=1.0,
+        vertical_rounding_fl=grid,
+    )
+    assert not result[0]
+    assert result[3] == -1.0
 
 
 def test_vertical_shortcut_still_validates_turn_declarations() -> None:
@@ -465,6 +515,6 @@ def test_large_heading_turn_profile_keeps_its_continuous_lift(heading: float) ->
     start = math.fmod(heading, 360.0)
     target = start + 90.0
     for time in (0.0, 10.0, 20.0, 30.0, 100.0):
-        actual = ra._heading_at_time_from_turn_parameters(heading, target, 3.0, 30.0, time)
+        actual = heading_at_time_deg(prepare_turn(heading, target, 3.0), time)
         assert actual == pytest.approx(start + 3.0 * min(time, 30.0), abs=1e-12)
-    assert ra._heading_at_time_from_turn_parameters(heading, heading, 0.0, 0.0, 100.0) == start
+    assert heading_at_time_deg(prepare_turn(heading, heading, 0.0), 100.0) == start

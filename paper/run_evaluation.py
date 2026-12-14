@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import platform
 import sys
-from typing import Any
+from typing import Any, TypedDict
 
 from matplotlib import ticker
 from matplotlib.axes import Axes
@@ -23,7 +23,6 @@ import matplotlib.pyplot as plt
 import numba
 import numpy as np
 
-from geometric_safety import relevant_aircraft as ra
 from geometric_safety.util import KT_TO_MPS, NMI_TO_M
 from paper.evaluation import (
     COARSE_PROXY_DT_S,
@@ -46,6 +45,7 @@ from paper.evaluation import (
     select_narrative_scenarios,
     warm_up_numba,
 )
+from scripts.demo_utils import sample_trajectory_xy
 
 SUITE_PROFILES = {
     "paper": {"straight_n": 50_000, "mixed_turn_n": 20_000, "near_threshold_n": 5_000},
@@ -428,6 +428,11 @@ def write_row_outputs(
     raise ValueError(f"Unsupported row_output_mode={row_output_mode!r}")
 
 
+class SavedRun(TypedDict):
+    run_dir: Path
+    summary: dict[str, Any]
+
+
 def aggregate_existing_runs(
     run_dirs: list[Path],
     output_dir: Path,
@@ -436,7 +441,7 @@ def aggregate_existing_runs(
     figure_formats: tuple[str, ...],
     render_figures_from: Path | None,
 ) -> dict[str, Any]:
-    loaded = []
+    loaded: list[SavedRun] = []
     for run_dir in run_dirs:
         summary_path = run_dir / "summary.json"
         if not summary_path.exists():
@@ -577,7 +582,7 @@ def configure_manuscript_plot_style() -> None:
     )
 
 
-def validate_existing_run_summaries(loaded: list[dict[str, Any]]) -> None:
+def validate_existing_run_summaries(loaded: list[SavedRun]) -> None:
     if not loaded:
         raise ValueError("At least one existing run directory is required.")
 
@@ -1156,10 +1161,14 @@ def plot_proxy_miss(path: Path, row: dict[str, Any]) -> None:
     add_annotation_box(
         ax,
         [
-            f"Nominal: {'safe' if int(row['nominal_proxy_is_safe']) else 'unsafe'} "
-            f"({float(row['nominal_proxy_margin_m']) / NMI_TO_M:+.2f} NMI)",
-            f"Bounded model: {'safe' if int(row['reference_is_safe']) else 'unsafe'} "
-            f"({float(row['reference_margin_m']) / NMI_TO_M:+.2f} NMI)",
+            (
+                f"Nominal: {'safe' if int(row['nominal_proxy_is_safe']) else 'unsafe'} "
+                f"({float(row['nominal_proxy_margin_m']) / NMI_TO_M:+.2f} NMI)"
+            ),
+            (
+                f"Bounded model: {'safe' if int(row['reference_is_safe']) else 'unsafe'} "
+                f"({float(row['reference_margin_m']) / NMI_TO_M:+.2f} NMI)"
+            ),
         ],
         anchor="lower_left",
     )
@@ -1500,11 +1509,7 @@ def nominal_path(encounter: Encounter, *, aircraft: str, times_s: np.ndarray) ->
         turn_rate_deg_sec = encounter.b_turn_rate_deg_sec
         speed_mps = encounter.b_speed_kt * KT_TO_MPS
         origin = np.array([-encounter.rel_east_m, -encounter.rel_north_m], dtype=np.float64)
-    path = np.empty((times_s.shape[0], 2), dtype=np.float64)
-    for i, t_s in enumerate(times_s):
-        disp = speed_mps * ra._turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, float(t_s))
-        path[i] = origin + disp
-    return path
+    return sample_trajectory_xy(origin, heading0_deg, target_heading_deg, speed_mps, turn_rate_deg_sec, times_s)
 
 
 def plot_heatmap_source_panel(

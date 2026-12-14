@@ -5,6 +5,8 @@ numerical bounds and runtime. Run the commands below from the repository root
 after `uv sync --locked`. See [Numerical validation and timing](validation.md)
 for the numerical audits and comparisons between package versions.
 
+For the ten-minute heading study, see the [AIAA AVIATION 2027 extended abstract](aviation_2027_abstract/README.md). It includes a short command to replay the 873 library decisions and a separate calculation to verify the high-precision classifications.
+
 ## Bounded-speed heading study
 
 The fixed protocol compares constant speeds and arbitrary bounded speed
@@ -30,10 +32,14 @@ uv run --locked python -m paper.plot_heading_study \
     paper_eval_outputs/heading_study
 ```
 
-The run saves the protocol, source hashes, individual reference bounds and
-library decisions. Summarising writes `summary.json` and `report.md`; measurement
-adds warm and cold timings plus a separate vertical-progress example. Plotting
-uses these saved outputs to produce figures and `study-results.md`.
+The run saves the protocol, generated inputs, source hashes, individual
+reference bounds and library decisions. Summarising writes `summary.json`
+and `report.md`. Warm and cold timing runs check the package, protocol and
+generated inputs against `manifest.json`. They compare the inputs with the
+cases derived from the protocol and check the summary menus against the
+completed results. Both runs recheck the package and all study files they
+read before writing timings. The warm run also saves a vertical-progress
+example. Plotting uses these outputs to produce figures and `study-results.md`.
 
 The protocol fixes synthetic inputs for numerical comparison. Its library
 metadata identifies the baseline; `manifest.json` records the package actually
@@ -66,7 +72,7 @@ projection-sensitivity data, and figure assets. Core solvers live in
 ```bash
 git clone https://github.com/project-bluebird/geometric_safety.git
 cd geometric_safety
-uv sync
+uv sync --locked
 ```
 
 ### Reproducing from the included archive
@@ -112,8 +118,8 @@ reduce `N_JOBS` or run the smoke test first with `QUICK=1`.
 Run the expensive data/log generation stage with:
 
 ```bash
-N_JOBS=128 ./paper/run_full_results.sh \
-    paper_eval_outputs/paper_full_$(date +%Y%m%d_%H%M%S)
+run=paper_eval_outputs/paper_full_$(date +%Y%m%d_%H%M%S)
+N_JOBS=128 bash paper/run_full_results.sh "$run"
 ```
 
 The saved data and log paths are listed in [Output structure](#output-structure).
@@ -128,20 +134,21 @@ than inside `run_00_seed_<seed>/`.
 After the data stage completes, render figures from the saved outputs:
 
 ```bash
-./paper/render_paper_figures.sh paper_eval_outputs/<run>
+PROJECTION_ARCHIVE="${run}_projection.tar.gz" FULL_ARCHIVE="${run}.tar.gz" \
+    bash paper/render_paper_figures.sh "$run"
 ```
 
-Figures go under `rendered_figures/`. The script also writes the capped projection
-archive and a compact archive of the complete run under `paper/results/`; see
+Figures go under `rendered_figures/`. The two paths above keep the new archives
+beside the run directory and preserve the published copies in `paper/results/`. See
 [Output structure](#output-structure) and the
 [artifact-to-claim mapping](reproducibility_manifest.md).
 
 To check that a completed run contains the expected source artifacts:
 
 ```bash
-uv run python -m paper.check_reproducibility_artifacts paper_eval_outputs/<run>
+uv run python -m paper.check_reproducibility_artifacts "$run"
 uv run python -m paper.check_reproducibility_artifacts \
-    paper_eval_outputs/<run> --require-rendered
+    "$run" --require-rendered --projection-archive "${run}_projection.tar.gz"
 ```
 
 ### Running individual stages
@@ -201,7 +208,7 @@ uv run python -m paper.plot_projection_sweep \
     --max-excursion-nmi 100 \
     --write-rows \
     --combined-rows \
-    --archive-output paper/results/projection_deterministic_51_cap_100nmi.tar.gz
+    --archive-output paper_eval_outputs/paper_full_projection.tar.gz
 ```
 
 The application figures can also be rendered directly:
@@ -230,10 +237,10 @@ tar -xzf paper/results/projection_deterministic_51_cap_100nmi.tar.gz \
 To verify the pipeline works without running the full evaluation:
 
 ```bash
-QUICK=1 N_JOBS=4 ./paper/run_full_results.sh paper_results/quick
+QUICK=1 N_JOBS=4 bash paper/run_full_results.sh paper_results/quick
 PROJECTION_ARCHIVE=paper_results/quick_projection.tar.gz \
 FULL_ARCHIVE=paper_results/quick.tar.gz \
-    ./paper/render_paper_figures.sh paper_results/quick
+    bash paper/render_paper_figures.sh paper_results/quick
 uv run python -m paper.check_reproducibility_artifacts \
     paper_results/quick --require-rendered \
     --projection-archive paper_results/quick_projection.tar.gz
@@ -284,9 +291,8 @@ paper_eval_outputs/<run>/
       projection_error_by_range_and_horizon.pdf
       projection_orientation_disagreement.pdf
       projection_disagreement_by_excursion.pdf
-paper/results/
-  <run>.tar.gz
-  projection_deterministic_51_cap_100nmi.tar.gz
+paper_eval_outputs/<run>.tar.gz
+paper_eval_outputs/<run>_projection.tar.gz
 ```
 
 The projection archive contains the capped `summary.json`, `projection_rows.csv`,

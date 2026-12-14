@@ -4,6 +4,7 @@ import pytest
 
 from geometric_safety import (
     VERTICAL_OVERLAP_NEVER_RESOLVES_S,
+    VerticalSeparation,
     catch_up_projection_interval_with_turns_and_vertical,
     catch_up_projection_interval_with_vertical,
     level_at_time_fl,
@@ -63,6 +64,14 @@ class TestVerticalOverlapResolution:
         assert vertical_band_gap_fl(100.0, 100.0, 120.0, 120.0) == pytest.approx(20.0)
         assert vertical_bands_are_resolved(100.0, 100.0, 120.0, 120.0)
         assert time_to_vertical_overlap_resolution(100.0, 100.0, 120.0, 120.0) == pytest.approx(0.0)
+
+    def test_nested_bands_report_displacement_to_contact(self) -> None:
+        assert vertical_band_gap_fl(100.0, 140.0, 110.0, 120.0, rounded=0) == -20.0
+        assert vertical_band_gap_fl(100.0, 140.0, 90.0, 100.0, rounded=0) == 0.0
+
+    def test_vertical_grid_index_must_be_representable(self) -> None:
+        with pytest.raises(ValueError, match="grid index"):
+            time_to_vertical_overlap_resolution(1e20, 1e20, 1e20, 1e20, rounded=10)
 
     def test_rounded_band_gap_tracks_remaining_vertical_band_over_time(self) -> None:
         assert vertical_band_gap_fl(100.0, 100.0, 100.0, 120.0, t_s=0.0) == pytest.approx(0.0)
@@ -127,6 +136,32 @@ class TestVerticalOverlapResolution:
 
         assert raw_resolution_s == pytest.approx(60.0)
         assert rounded_resolution_s == pytest.approx(78.0)
+
+    @pytest.mark.parametrize("descending_first", [False, True])
+    def test_resolution_needs_both_nearby_grid_crossings(self, descending_first: bool) -> None:
+        # Both edges must cross. At 10 FL/s the two crossings differ by
+        # half a nanosecond, but the lagging edge is outside the FL tolerance.
+        a = 101.0 - 5e-9 if descending_first else 101.0
+        b = 109.0 if descending_first else 109.0 + 5e-9
+        args = (a, 80.0, b, 130.0, 60_000.0)
+        resolution = time_to_vertical_overlap_resolution(*args, 10.0, 10)
+        assert resolution == pytest.approx(0.1, abs=1e-14)
+        assert vertical_band_gap_fl(*args, resolution, 10) == 10.0
+        assert vertical_band_gap_fl(*args, resolution - 3e-10, 10) == 0.0
+
+    def test_tolerated_grid_edge_at_level_off_does_not_prove_the_raw_gap(self) -> None:
+        target = 110.0 - 5e-10
+        # The grid treats the selected level as FL110. A further climb to
+        # the exact boundary is impossible once B levels off.
+        end_s = (target - 100.0) * 6
+        rounded = time_to_vertical_overlap_resolution(100.0, 100.0, 100.0, target, 1000.0, 10.0, 10)
+        assert rounded == pytest.approx(end_s, abs=1e-12)
+        assert vertical_band_gap_fl(100.0, 100.0, 100.0, target, 1000.0, rounded, 10) == 10.0
+        assert vertical_band_gap_fl(100.0, 100.0, 100.0, target, 1000.0, rounded, 0) < 10.0
+        levels = VerticalSeparation(
+            a_current_fl=100, a_selected_fl=100, b_current_fl=100, b_selected_fl=target, minimum_vertical_rate_fpm=1000
+        )
+        assert levels.resolution_time_s is None
 
     def test_rounded_boundary_event_timing_counts_coincident_crossings(self) -> None:
         resolution_s = time_to_vertical_overlap_resolution(
@@ -407,6 +442,35 @@ class TestVerticalOverlapResolution:
 
 
 class TestCombinedSafety:
+    def test_lateral_loss_between_two_vertical_grid_events(self) -> None:
+        # Scale the encounter to nanoseconds. B crosses FL110 at 1 ns,
+        # A crosses FL100 at 1.5 ns and the lateral gap drops below 1 km
+        # just after 1.2 ns. At 1.2 ns the unrounded gap is only 9.9 FL.
+        b_lat, b_lon = _local_xy_to_latlon(0.0, 2200.0, 0.0, 0.0)
+        speed_kt = 1e12 * 3600 / NMI_TO_M
+        safe, distance, _, resolution = catch_up_projection_interval_with_vertical(
+            a_lat=0.0,
+            a_lon=0.0,
+            a_heading=0.0,
+            a_speed_kt=speed_kt,
+            a_current_fl=101.5,
+            a_selected_fl=80.0,
+            b_lat=b_lat,
+            b_lon=b_lon,
+            b_heading=0.0,
+            b_speed_kt=0.0,
+            b_current_fl=109.0,
+            b_selected_fl=130.0,
+            separation_threshold_m=1000.0,
+            speed_diff_kt=0.0,
+            projection_time_s=5e-9,
+            vertical_rate_fpm=6e12,
+            required_vertical_gap_fl=10.0,
+        )
+        assert not safe
+        assert distance == pytest.approx(700.0)
+        assert resolution == pytest.approx(1.5e-9, abs=1e-22)
+
     def test_vertical_resolution_before_lateral_loss_is_safe(self) -> None:
         a_lat, a_lon = 51.0, -1.0
         b_lat, b_lon = _local_xy_to_latlon(0.0, 20.0 * NMI_TO_M, a_lat, a_lon)

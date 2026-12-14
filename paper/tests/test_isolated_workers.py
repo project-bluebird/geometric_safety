@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import signal
 import subprocess
@@ -20,9 +21,11 @@ import venv
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from geometric_safety.util import KT_TO_MPS
 from paper.benchmark_contracts import (
     TimingRequest,
     WorkerRole,
+    finite_number,
     list_value,
     module_hashes,
     object_json,
@@ -33,6 +36,7 @@ from paper.benchmark_contracts import (
 from paper.benchmark_library_versions import (
     Case,
     Worker,
+    api_methods,
     close_workers,
     shutdown_process,
     start_worker,
@@ -40,6 +44,43 @@ from paper.benchmark_library_versions import (
 from paper.isolated_worker import worker_command
 from paper.validate_directional_production import benchmark
 from paper.validate_performance_parity import ParityReport, compare_reports, read_parity_report, run_worker
+
+
+def test_study_pool_ignores_timestamp_valid_bytecode(tmp_path: Path) -> None:
+    source = tmp_path / "study_helper.py"
+    source.write_text('VALUE = "stale"\n')
+    py_compile.compile(str(source), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    stamp = source.stat()
+    source.write_text('VALUE = "fresh"\n')
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    # Reproduce an isolated worker. With -B Python still reads existing bytecode.
+    code = """
+from pydoc import locate
+import sys
+sys.path[:0] = sys.argv[1:3]
+from paper.isolated_worker import study_pool
+sys.pycache_prefix = sys.argv[3]
+with study_pool(1) as pool:
+    print(pool.submit(locate, "study_helper.VALUE").result())
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            code,
+            str(Path(__file__).parents[2]),
+            str(tmp_path),
+            str(tmp_path / "cache"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.stdout.strip() == "fresh"
 
 
 def _snapshot(destination: Path, *, archived_paper: bool = False, without_heading: bool = False) -> Path:
@@ -98,7 +139,7 @@ def _directional_inputs(path: Path) -> Path:
             0.0,
             0.0,
             math.nextafter(180.0, 0.0),
-            100.0 / ra.KT_TO_MPS,
+            100.0 / KT_TO_MPS,
             3.0,
             0.0,
             0.0,
@@ -513,7 +554,8 @@ benchmark(Path(sys.argv[3]))
     assert "changed during" in completed.stderr
 
 
-def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: Path) -> None:
+@pytest.fixture
+def archived_heading_package(tmp_path: Path) -> Path:
     # Complete package exported from 553df793c7cb68a391cfa5f988004151b27bf126.
     archive = Path(__file__).parents[1] / "fixtures" / "library-553df793.tar.gz"
     source = tmp_path / "archived"
@@ -521,6 +563,37 @@ def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: 
         package.extractall(source, filter="data")
     assert not (source / "geometric_safety" / "_instrumentation.py").exists()
     assert (source / "geometric_safety" / "heading.py").is_file()
+    return source
+
+
+def test_clearance_grid_uses_the_selected_archived_package(tmp_path: Path, archived_heading_package: Path) -> None:
+    output = tmp_path / "grid.json"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "paper.render_clearance_grid_figure",
+            "--library-root",
+            str(archived_heading_package),
+            "--grid-density",
+            "3",
+            "--source-json",
+            str(output),
+            "--write-source-json",
+            "--skip-render",
+        ],
+        check=True,
+    )
+    grid = object_json(output.read_text())
+    assert grid["turn_preset_id"] == "single_turn_dodge"
+    assert grid["grid_density"] == 3
+    assert 0 < finite_number(object_value(grid["stats"])["safe_percentage"]) < 100
+
+
+def test_parity_evaluates_an_archived_package_without_instrumentation(
+    tmp_path: Path, archived_heading_package: Path
+) -> None:
+    source = archived_heading_package
     cases = _case_file(tmp_path / "cases.json")
     baseline = run_worker(source, cases, tmp_path / "baseline.json", tmp_path / "baseline_cache", saved_only=True)
     current = run_worker(
@@ -535,6 +608,18 @@ def test_parity_evaluates_an_archived_package_without_instrumentation(tmp_path: 
         "unresolved",
     ]
     assert compare_reports(baseline, current)["cases"] == 3
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Benchmark workers record Linux CPU affinity")
+def test_benchmark_runs_the_archived_knot_solver(tmp_path: Path, archived_heading_package: Path) -> None:
+    worker = start_worker("before", _case_file(tmp_path / "cases.json"), tmp_path, archived_heading_package)
+    try:
+        assert worker.header["source_sha256"] == module_hashes(archived_heading_package / "geometric_safety")
+        outcomes = worker.header["outcomes"]
+        assert outcomes["before_interface_core_only"] == [True, True, False]
+        assert outcomes["before_interface_prebuilt"] == outcomes["before_interface_core_only"]
+    finally:
+        worker.close()
 
 
 @pytest.fixture
@@ -645,6 +730,20 @@ def test_installed_candidate_does_not_fall_back_to_checkout(
     assert not output.exists()
 
 
+def test_benchmark_retains_first_pass_with_two_speed_allowances() -> None:
+    # The horizon ends at turn completion. Each allowance is rho * omega * T² / 6.
+    # At closest approach two allowances fit, but a third would prevent acceptance.
+    case = Case(
+        "quarter-turns", "regression", 9270.0, 0.0, 0.0, 90.0, 300.0, 3.0, 0.0, 90.0, 300.0, 3.0, 0.25, 30.0, 9260.0
+    )
+    calls, inflation = api_methods(case)
+    expected = 2 * (0.5 * 1852 / 3600) * math.radians(3) * 30**2 / 6
+    assert inflation == pytest.approx(expected, abs=1e-12)
+    assert calls["interface_core_only"]()
+    assert calls["interface_prebuilt"]()
+    assert calls["interface_construct"]()
+
+
 def _profile_case_file(path: Path) -> Path:
     case = Case(
         "profile-recovery",
@@ -680,18 +779,19 @@ def test_benchmark_worker_accepts_real_profile_recovery(tmp_path: Path) -> None:
         worker.close()
 
 
+# Both controls change the same exit in a complete source copy. Fail if
+# the first-pass return changes so the intended mutation is always applied.
+_FIRST_PASS_RETURN = "    if safe or motions is None:\n        return result\n"
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Benchmark workers record Linux CPU affinity")
 def test_benchmark_worker_rejects_a_lost_first_pass_acceptance(tmp_path: Path) -> None:
     source = _snapshot(tmp_path / "candidate")
     module = source / "geometric_safety/heading.py"
     text = module.read_text()
-    original = "    if safe or straight_geometry:\n        return result\n"
-    assert text.count(original) == 1
-    module.write_text(
-        text.replace(
-            original, '    if safe or straight_geometry:\n        return replace(result, status="unresolved")\n'
-        )
-    )
+    assert text.count(_FIRST_PASS_RETURN) == 1
+    rejection = _FIRST_PASS_RETURN.replace("return result", 'return replace(result, status="unresolved")')
+    module.write_text(text.replace(_FIRST_PASS_RETURN, rejection))
     with pytest.raises(RuntimeError, match="failed during preparation"):
         start_worker("current", _case_file(tmp_path / "cases.json"), tmp_path, source)
     assert "interface lost an effective-core acceptance" in (tmp_path / "current_worker.log").read_text()
@@ -705,9 +805,8 @@ def profile_reports(tmp_path_factory: pytest.TempPathFactory) -> tuple[ParityRep
     source = module.read_text()
     # Preserve the complete package and its actual first-pass calculation, but
     # expose the pre-refinement result contract and stop before refinement.
-    original = "    if safe or straight_geometry:\n        return result\n"
-    assert source.count(original) == 1
-    source = source.replace(original, "    return result\n")
+    assert source.count(_FIRST_PASS_RETURN) == 1
+    source = source.replace(_FIRST_PASS_RETURN, "    return result\n")
     for field in (
         "    profile_min_distance_lower_bound_m: float | None = None\n",
         "    profile_bound_interval_s: tuple[float, float] | None = None\n",

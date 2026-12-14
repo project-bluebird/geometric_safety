@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
-import hashlib
 import inspect
 import itertools
 import json
@@ -30,11 +29,12 @@ import numba
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
-from geometric_safety.util import closest_point_on_convex_polygon, convex_hull
+from geometric_safety.util import KT_TO_MPS, closest_point_on_convex_polygon, convex_hull
 from paper.benchmark_contracts import (
     Json,
     WorkerHeader,
     boolean,
+    digest,
     finite_number,
     integer,
     list_value,
@@ -50,7 +50,9 @@ from paper.benchmark_contracts import (
 from paper.benchmark_library_versions import Case, Worker, start_worker
 from paper.isolated_worker import run_isolated, worker_command
 from paper.numerical_validation import (
+    TRACE_HELPER_SOURCE,
     FloatArray,
+    MPFloat,
     ProductionSolver,
     SerialisedTurnCase,
     SolverInputs,
@@ -75,7 +77,7 @@ type IntervalArguments = tuple[
 type DirectionalBound = Callable[
     [FloatArray, float, float, float, float, float, float, float, float, float, float, float, float, float], float
 ]
-type ReferenceMotion = tuple[mp.mpf, mp.mpf, mp.mpf, tuple[mp.mpf, mp.mpf]]
+type ReferenceMotion = tuple[MPFloat, MPFloat, MPFloat, tuple[MPFloat, MPFloat]]
 
 
 class NumericalRecord(TypedDict):
@@ -136,40 +138,36 @@ def interval_args(case: TurnCase, left: float, right: float) -> IntervalArgument
         case["a_heading0_deg"],
         case["a_target_heading_deg"],
         case["a_turn_rate_deg_sec"],
-        max(case["a_speed_kt"] - width, 0.0) * ra.KT_TO_MPS,
-        (case["a_speed_kt"] + width) * ra.KT_TO_MPS,
+        max(case["a_speed_kt"] - width, 0.0) * KT_TO_MPS,
+        (case["a_speed_kt"] + width) * KT_TO_MPS,
         case["b_heading0_deg"],
         case["b_target_heading_deg"],
         case["b_turn_rate_deg_sec"],
-        max(case["b_speed_kt"] - width, 0.0) * ra.KT_TO_MPS,
-        (case["b_speed_kt"] + width) * ra.KT_TO_MPS,
+        max(case["b_speed_kt"] - width, 0.0) * KT_TO_MPS,
+        (case["b_speed_kt"] + width) * KT_TO_MPS,
         left,
         right,
         math.inf,
     )
 
 
-def directional_reference(case: TurnCase, left: float, right: float, dps: int = 80) -> mp.mpf:
-    args = interval_args(case, left, right)
+def directional_reference(case: TurnCase, left: float, right: float, dps: int = 80) -> MPFloat:
     # Selection is allowed to use approximate geometry. All subsequent bounds
     # are recomputed from the original inputs, with independent integration.
     float_points: list[FloatArray] = []
     closest_points: list[FloatArray] = []
+    a_sample = ra.motion_from_knots(
+        ra.prepare_turn(case["a_heading0_deg"], case["a_target_heading_deg"], case["a_turn_rate_deg_sec"]),
+        case["a_speed_kt"],
+        case["speed_diff_kt"],
+    )
+    b_sample = ra.motion_from_knots(
+        ra.prepare_turn(case["b_heading0_deg"], case["b_target_heading_deg"], case["b_turn_rate_deg_sec"]),
+        case["b_speed_kt"],
+        case["speed_diff_kt"],
+    )
     for t in (left, right):
-        _, points, closest = ra._sample_relative_hull_at_time(
-            args[0],
-            args[1],
-            args[2],
-            args[3],
-            args[4],
-            args[5],
-            args[6],
-            args[7],
-            args[8],
-            args[9],
-            args[10],
-            t,
-        )
+        _, points, closest = ra._sample_relative_hull_at_time(case["rel_pos0"], a_sample, b_sample, t)
         float_points.append(points)
         closest_points.append(closest)
     combined_closest, _ = closest_point_on_convex_polygon(np.zeros(2), convex_hull(np.concatenate(float_points)))
@@ -274,10 +272,10 @@ def instrument_solver(source: str) -> tuple[ast.Module, ast.FunctionDef]:
 
 
 def traced_solver() -> StudySolver:
-    tree, function = instrument_solver(
-        inspect.getsource(python_function(ra._catch_up_projection_interval_with_turns_local))
-    )
-    return compile_solver(tree, function, vars(ra), "<directional-validation>")
+    tree, function = instrument_solver(inspect.getsource(python_function(ra._solve_turns)))
+    adapter = python_function(ra._catch_up_projection_interval_with_turns_local)
+    solver, _ = compile_solver(tree, function, adapter, "<directional-validation>")
+    return solver
 
 
 def numerical_checks(n: int, seed: int) -> NumericalResult:
@@ -327,7 +325,7 @@ def _numerical_checks_current_process(n: int, seed: int) -> NumericalResult:
             probe = case.copy()
             probe["separation_threshold_m"] = threshold
             probes.append(probe)
-        cache: dict[tuple[float, float], tuple[mp.mpf, mp.mpf]] = {}
+        cache: dict[tuple[float, float], tuple[MPFloat, MPFloat]] = {}
         for probe in probes:
             trace.fill(np.nan)
             actual = solver(**probe, study_trace=trace)
@@ -402,7 +400,7 @@ def packed_call(p: FloatArray, mode: int) -> bool:
 
 
 @contextmanager
-def _baseline_worker(baseline: Path | None, cases: list[Case]) -> Iterator[Worker | None]:
+def _baseline_worker(baseline: Path | None, cases: list[Case]) -> Generator[Worker | None]:
     if baseline is None:
         yield None
         return
@@ -492,7 +490,7 @@ def benchmark(inputs: Path, baseline: Path | None = None) -> BenchmarkResult:
         raise ValueError("Baseline must be a directory containing a complete geometric_safety package")
     package = Path(ra.__file__).resolve().parent
     source_hashes = module_hashes(package)
-    inputs_hash = hashlib.sha256(inputs.read_bytes()).hexdigest()
+    inputs_hash = digest(inputs)
     with TemporaryDirectory(prefix="directional-candidate-") as directory:
         output = Path(directory) / "benchmark.json"
         arguments = ["--benchmark-worker", "--inputs", str(inputs.resolve()), "--output", str(output)]
@@ -510,7 +508,7 @@ def benchmark(inputs: Path, baseline: Path | None = None) -> BenchmarkResult:
         result = _parse_benchmark_result(object_json(output.read_text()))
     if result["source_sha256"] != source_hashes or source_hashes != module_hashes(package):
         raise RuntimeError("Directional candidate package changed during measurement")
-    if result["inputs_sha256"] != inputs_hash or inputs_hash != hashlib.sha256(inputs.read_bytes()).hexdigest():
+    if result["inputs_sha256"] != inputs_hash or inputs_hash != digest(inputs):
         raise RuntimeError("Directional benchmark inputs changed during measurement")
     return result
 
@@ -635,7 +633,7 @@ def _benchmark_current_process(inputs: Path, baseline: Path | None = None) -> Be
             }
             for suite in sorted({r["suite"] for r in results})
         },
-        "inputs_sha256": hashlib.sha256(inputs.read_bytes()).hexdigest(),
+        "inputs_sha256": digest(inputs),
         "source_sha256": module_hashes(Path(ra.__file__).parent),
     }
 
@@ -672,11 +670,10 @@ def main() -> None:
         return
     output: dict[str, str | dict[str, str] | NumericalResult | BenchmarkResult] = {
         "source_sha256": module_hashes(Path(ra.__file__).parent),
-        "validation_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "instrumentation_source_sha256": hashlib.sha256(
-            Path(__file__).with_name("numerical_validation.py").read_bytes()
-        ).hexdigest(),
-        "reference_source_sha256": hashlib.sha256(Path(inspect.getfile(certificate)).read_bytes()).hexdigest(),
+        "validation_source_sha256": digest(Path(__file__)),
+        "instrumentation_source_sha256": digest(Path(__file__).with_name("numerical_validation.py")),
+        "trace_helper_sha256": digest(TRACE_HELPER_SOURCE),
+        "reference_source_sha256": digest(Path(inspect.getfile(certificate))),
     }
     for split, n, seed in (("calibration", 128, 2026092030), ("validation", 512, 2026092031)):
         split_result = _numerical_checks_current_process(n, seed)

@@ -41,6 +41,7 @@ def main() -> None:
                 Path(turn_numerical_reference.__file__),
                 Path(validate_directional_production.__file__),
                 Path(numerical_validation.__file__),
+                numerical_validation.TRACE_HELPER_SOURCE,
             )
         },
         guard_m=ra.TURN_CERT_FP_GUARD_M,

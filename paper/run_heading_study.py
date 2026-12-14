@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
 import json
-import multiprocessing
 from pathlib import Path
 import platform
+import sys
 import time
 
 import mpmath as mp
@@ -30,7 +30,17 @@ from paper.benchmark_contracts import (
     parse_list,
     string,
 )
-from paper.heading_study_reference import Classification, Model, Motion, Query, ReferenceResult, SpeedSegment, classify
+from paper.heading_study_reference import (
+    Classification,
+    Model,
+    Motion,
+    MPFloat,
+    Query,
+    ReferenceResult,
+    SpeedSegment,
+    classify,
+)
+from paper.isolated_worker import run_isolated, study_pool
 
 
 @dataclass(frozen=True)
@@ -148,7 +158,7 @@ def core_accepts(case: StudyCase, width: float) -> bool:
     )
 
 
-def decimal(value: mp.mpf) -> str:
+def decimal(value: MPFloat) -> str:
     return mp.nstr(value, n=130)
 
 
@@ -301,6 +311,7 @@ def run(protocol: Path, output: Path, workers: int) -> None:
         Path(__file__),
         Path(__file__).with_name("heading_study_reference.py"),
         Path(__file__).with_name("benchmark_contracts.py"),
+        Path(__file__).with_name("isolated_worker.py"),
     ]
     source_hashes = {path.name: digest(path) for path in source_paths}
     package_before = module_hashes(package)
@@ -317,7 +328,7 @@ def run(protocol: Path, output: Path, workers: int) -> None:
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     start = time.perf_counter()
-    executor = ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
+    executor = study_pool(max_workers=workers)
     pending: dict[Future[StudyResult], str] = {}
     remaining = iter(cases)
     count = 0
@@ -371,4 +382,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.run_heading_study", sys.argv[1:], Path(__file__).resolve().parents[1])

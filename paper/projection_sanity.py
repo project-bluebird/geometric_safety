@@ -10,7 +10,6 @@ from typing import Any
 
 import numpy as np
 
-from geometric_safety.relevant_aircraft import _turn_displacement_basis
 from geometric_safety.util import DEG_TO_RAD, EARTH_RADIUS_IN_METERS, KT_TO_MPS, NMI_TO_M, RAD_TO_DEG
 from paper.evaluation import (
     AMBIGUITY_BAND_M,
@@ -20,6 +19,7 @@ from paper.evaluation import (
     generate_mixed_turn_suite,
     generate_straight_suite,
 )
+from scripts.demo_utils import sample_trajectory_xy
 
 DEFAULT_PROJECTION_LATITUDES_DEG = (0.0, 30.0, 45.0, 60.0, 75.0)
 DEFAULT_PROJECTION_ANCHOR_LON_DEG = 0.0
@@ -565,7 +565,7 @@ def evaluate_projection_corner(
     anchor_mode: str = DEFAULT_PROJECTION_ANCHOR_MODE,
 ) -> dict[str, float | bool]:
     """Evaluate one projection corner by comparing planar and spherical separations."""
-    a_track_xy = sample_exact_trajectory_xy(
+    a_track_xy = sample_trajectory_xy(
         np.zeros(2, dtype=np.float64),
         encounter.a_heading0_deg,
         encounter.a_target_heading_deg,
@@ -573,7 +573,7 @@ def evaluate_projection_corner(
         encounter.a_turn_rate_deg_sec,
         times_s,
     )
-    b_track_xy = sample_exact_trajectory_xy(
+    b_track_xy = sample_trajectory_xy(
         np.array([-encounter.rel_east_m, -encounter.rel_north_m], dtype=np.float64),
         encounter.b_heading0_deg,
         encounter.b_target_heading_deg,
@@ -647,23 +647,6 @@ def speed_corner_pairs_kt(encounter: Encounter) -> list[tuple[str, float, float]
         ("a_max_b_min", a_max, b_min),
         ("a_max_b_max", a_max, b_max),
     ]
-
-
-def sample_exact_trajectory_xy(
-    start_xy: np.ndarray,
-    heading0_deg: float,
-    target_heading_deg: float,
-    speed_mps: float,
-    turn_rate_deg_sec: float,
-    times_s: np.ndarray,
-) -> np.ndarray:
-    """Sample one exact turn-then-straight trajectory in local coordinates."""
-    xy = np.empty((times_s.shape[0], 2), dtype=np.float64)
-    for idx, t_s in enumerate(times_s):
-        basis = _turn_displacement_basis(heading0_deg, target_heading_deg, turn_rate_deg_sec, float(t_s))
-        xy[idx, 0] = start_xy[0] + speed_mps * basis[0]
-        xy[idx, 1] = start_xy[1] + speed_mps * basis[1]
-    return xy
 
 
 def embed_local_track_on_sphere(

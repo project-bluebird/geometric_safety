@@ -1,7 +1,7 @@
-"""Prepare display samples around the library's heading certificates.
+"""Prepare plots of the aircraft trajectories and separation bounds.
 
-Decisions, geographic conversion, speed enclosure and vertical bands all use
-the library. Samples explain the result; they never determine acceptance.
+The library checks separation over the whole interval. The plots show
+samples of the geometry at selected times.
 """
 
 from dataclasses import dataclass
@@ -18,22 +18,22 @@ from geometric_safety import (
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical_from_latlon,
 )
-from geometric_safety.demo_utils import (
-    TURN_DEMO_SCENARIOS,
-    local_xy_to_latlon,
-    sample_trajectory_xy,
-    speed_bounds_mps,
-)
 from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
     PROFILE_REFINEMENT_MARGIN_M,
-    _enclosing_common_speed_bounds_kt,
-    _turn_angle_deg,
+    _prepare_motion,
     _unsupported_reason,
 )
 from geometric_safety.relevant_aircraft import _relative_position_hull_at_time
-from geometric_safety.util import KT_TO_MPS, NMI_TO_M, closest_point_on_convex_polygon, shortest_turn_parameters
+from geometric_safety.util import (
+    KT_TO_MPS,
+    NMI_TO_M,
+    closest_point_on_convex_polygon,
+    shortest_turn_parameters,
+)
 from geometric_safety.vertical import _time_to_selected_s, _vertical_band_at_time_fl, vertical_band_gap_fl
+from scripts.demo_utils import sample_trajectory_xy
+from scripts.scenarios import TURN_DEMO_SCENARIOS, local_xy_to_latlon
 
 Status = Literal["certified_safe", "unresolved", "unsupported"]
 Point = tuple[float, float]
@@ -164,15 +164,15 @@ class GridPayload:
     counts: dict[Status, int]
 
 
-def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: float, b_lon: float) -> Certificate:
+def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion) -> Certificate:
     if params.vertical_enabled:
         result = certify_heading_separation_with_vertical_from_latlon(
             a,
             b,
             a_lat=params.a.lat,
             a_lon=params.a.lon,
-            b_lat=b_lat,
-            b_lon=b_lon,
+            b_lat=params.b.lat,
+            b_lon=params.b.lon,
             a_current_fl=params.a.current_fl,
             a_selected_fl=params.a.selected_fl,
             b_current_fl=params.b.current_fl,
@@ -193,7 +193,14 @@ def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: fl
             result.vertical_resolution_time_s,
             result.lateral_result,
         )
-    lateral = certify_heading_separation_from_latlon(
+    lateral = _certify_lateral(params, a, b, params.b.lat, params.b.lon, params.horizon_s)
+    return Certificate(lateral.status, lateral.reason, params.horizon_s, params.horizon_s, None, lateral)
+
+
+def _certify_lateral(
+    params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: float, b_lon: float, horizon_s: float
+) -> HeadingAssuranceResult:
+    return certify_heading_separation_from_latlon(
         a,
         b,
         a_lat=params.a.lat,
@@ -201,11 +208,10 @@ def _certify(params: VisualParams, a: HeadingMotion, b: HeadingMotion, b_lat: fl
         b_lat=b_lat,
         b_lon=b_lon,
         separation_threshold_m=params.separation_threshold_nm * NMI_TO_M,
-        horizon_s=params.horizon_s,
+        horizon_s=horizon_s,
         relative_position_error_m=params.relative_position_error_m,
         relative_velocity_error_mps=params.relative_velocity_error_mps,
     )
-    return Certificate(lateral.status, lateral.reason, params.horizon_s, params.horizon_s, None, lateral)
 
 
 def _display_times(
@@ -242,12 +248,6 @@ def _geometry(
 
     a_bounds = (a.speed_min_mps, a.speed_max_mps)
     b_bounds = (b.speed_min_mps, b.speed_max_mps)
-    if _turn_angle_deg(a) != 0.0 or _turn_angle_deg(b) != 0.0:
-        shared = _enclosing_common_speed_bounds_kt(a, b)
-        if shared is None:
-            return None, "The declared speed bounds could not be enclosed for display."
-        a_bounds = speed_bounds_mps(shared[0], shared[2])
-        b_bounds = speed_bounds_mps(shared[1], shared[2])
 
     relative = np.asarray(_relative_position_from_latlon(params.a.lat, params.a.lon, params.b.lat, params.b.lon))
     a_origin, b_origin = np.zeros(2), -relative
@@ -261,20 +261,13 @@ def _geometry(
         ]
         paths.append(Paths(*[[(float(x), float(y)) for x, y in sample] for sample in samples]))
 
+    a_motion, b_motion = _prepare_motion(a), _prepare_motion(b)
     frames: list[GeometryFrame] = []
     for idx, time_s in enumerate(times):
         hull = _relative_position_hull_at_time(
-            rel_pos0=relative,
-            a_heading0_deg=a.heading0_deg,
-            a_target_heading_deg=a.target_heading_deg,
-            a_turn_rate_deg_sec=a.turn_rate_deg_s,
-            a_min_speed_mps=a_bounds[0],
-            a_max_speed_mps=a_bounds[1],
-            b_heading0_deg=b.heading0_deg,
-            b_target_heading_deg=b.target_heading_deg,
-            b_turn_rate_deg_sec=b.turn_rate_deg_s,
-            b_min_speed_mps=b_bounds[0],
-            b_max_speed_mps=b_bounds[1],
+            relative,
+            a_motion,
+            b_motion,
             t_s=float(time_s),
         )
         closest, _ = closest_point_on_convex_polygon(np.zeros(2), hull)
@@ -293,7 +286,7 @@ def _geometry(
 
 def build_detail(params: VisualParams) -> DetailPayload:
     a, b = params.a.motion(), params.b.motion()
-    certificate = _certify(params, a, b, params.b.lat, params.b.lon)
+    certificate = _certify(params, a, b)
     times = _display_times(params, certificate, a, b)
     geometry, note = _geometry(params, certificate, a, b, times)
     vertical = None
@@ -328,7 +321,7 @@ def build_detail(params: VisualParams) -> DetailPayload:
 def build_grid(params: VisualParams) -> GridPayload:
     a, b = params.a.motion(), params.b.motion()
     # Validate the selected pair even if the displayed grid does not include B.
-    _certify(params, a, b, params.b.lat, params.b.lon)
+    certificate = _certify(params, a, b)
     extent = params.view_half_extent_nm * NMI_TO_M
     axis = [float(value) for value in np.linspace(-extent, extent, params.grid_density)]
     lats = [local_xy_to_latlon(0.0, north, params.a.lat, params.a.lon)[0] for north in axis]
@@ -336,7 +329,16 @@ def build_grid(params: VisualParams) -> GridPayload:
     if any(not -90.0 < lat < 90.0 for lat in lats) or any(abs(lon - params.a.lon) >= 180.0 for lon in unwrapped_lons):
         raise ValueError("This map span crosses a pole or the local longitude limit. Reduce the map span.")
     lons = [math.remainder(lon, 360.0) for lon in unwrapped_lons]
-    statuses: list[list[Status]] = [[_certify(params, a, b, lat, lon).status for lon in lons] for lat in lats]
+    # Moving B horizontally leaves the verified vertical resolution time unchanged.
+    # A zero-length lateral check can still fail at t=0.
+    statuses: list[list[Status]]
+    if certificate.lateral is None:
+        statuses = [[certificate.status] * len(lons) for _ in lats]
+    else:
+        statuses = [
+            [_certify_lateral(params, a, b, lat, lon, certificate.lateral_horizon_s).status for lon in lons]
+            for lat in lats
+        ]
     counts: dict[Status, int] = {"certified_safe": 0, "unresolved": 0, "unsupported": 0}
     for row in statuses:
         for status in row:
@@ -379,7 +381,7 @@ def presets() -> list[Preset]:
     options = [
         Preset(
             id="vertical_clearance",
-            title="Climb before a later crossing",
+            title="Climb before crossing",
             description=(
                 "B climbs from FL330 to FL350. The minimum rate determines how long lateral separation is needed."
             ),
@@ -389,8 +391,8 @@ def presets() -> list[Preset]:
     options.append(
         Preset(
             id="lateral_only",
-            title="The same encounter, lateral only",
-            description="The full horizon requires lateral separation when vertical progress is not declared.",
+            title="Crossing with lateral separation only",
+            description="With vertical separation disabled, the lateral check covers the full prediction horizon.",
             params=clearance.model_copy(update={"vertical_enabled": False}),
         )
     )
@@ -430,10 +432,7 @@ def presets() -> list[Preset]:
             Preset(
                 id=scenario.preset_id,
                 title=scenario.title,
-                description=(
-                    "Speeds may vary throughout the turn and its straight continuation. "
-                    "The filter assesses the full interval under these speed bounds."
-                ),
+                description="Both aircraft may change speed within their limits during and after the turn.",
                 params=VisualParams(
                     a=inputs[0],
                     b=inputs[1],

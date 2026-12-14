@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from copy import deepcopy
 from dataclasses import replace
-import hashlib
 from itertools import product
 import json
 from pathlib import Path
+import sys
 from typing import TypedDict
 
 import mpmath as mp
 
+import geometric_safety
 from geometric_safety import HeadingMotion, certify_heading_separation
 from paper.aviation_2027_abstract.study_data import CaseInput, ComparedRow, LibraryDecision, QueryInput
+from paper.benchmark_contracts import digest
 from paper.heading_study_reference import Classification, Model, Motion, Query, classify
+from paper.isolated_worker import run_isolated, study_pool
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
@@ -170,18 +174,32 @@ def wider(case: CaseInput) -> Wider:
     }
 
 
-def source_hashes() -> dict[str, str]:
+def study_hashes(run_dir: Path | None = None) -> dict[str, dict[str, str]]:
+    """Identify the checkout, saved inputs and, after comparison, both generated tables."""
+    if Path(geometric_safety.__file__).resolve().parent != REPOSITORY / "geometric_safety":
+        raise RuntimeError("Run the study against the package in this checkout")
     paths = [
         *REPOSITORY.joinpath("geometric_safety").glob("*.py"),
         REPOSITORY / "paper/heading_study_reference.py",
-        Path(__file__).resolve(),
-        DATA / "library-results.jsonl",
+        REPOSITORY / "paper/benchmark_contracts.py",
+        REPOSITORY / "paper/isolated_worker.py",
+        *ROOT.glob("*.py"),
+        *DATA.glob("*.jsonl"),
     ]
-    return {p.relative_to(REPOSITORY).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+    sources = {p.relative_to(REPOSITORY).as_posix(): digest(p) for p in paths}
+    outputs = ("model-comparison.jsonl", "doubled-wider.jsonl")
+    return {
+        "sources": sources,
+        "outputs": {} if run_dir is None else {name: digest(run_dir / name) for name in outputs},
+    }
 
 
 def main() -> None:
-    before = source_hashes()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True, help="New directory for the comparison outputs")
+    run_dir: Path = parser.parse_args().run_dir
+    run_dir.mkdir(parents=True, exist_ok=False)
+    before = study_hashes()
     # The two centre speeds meet at t=100 s. Every corner trajectory has
     # at least 10,000*|v_B-v_A/2|/hypot(v_A,v_B) metres of clearance (>399 m).
     control = Query(
@@ -191,14 +209,16 @@ def main() -> None:
         200,
         100,
     )
-    assert checked(control, "C")["status"] == "conflict"
+    if checked(control, "C")["status"] != "conflict":
+        raise ArithmeticError("Expected a collision at the centre speeds")
     for a_speed, b_speed in product((90, 110), (40, 60)):
         corner = replace(
             control,
             a=replace(control.a, lower_mps=a_speed, upper_mps=a_speed),
             b=replace(control.b, lower_mps=b_speed, upper_mps=b_speed),
         )
-        assert checked(corner, "C")["status"] == "separated"
+        if checked(corner, "C")["status"] != "separated":
+            raise ArithmeticError(f"Expected separation at the corner speeds {a_speed}, {b_speed}")
     rows: list[ComparedRow] = [json.loads(line) for line in (DATA / "library-results.jsonl").read_text().splitlines()]
     unique: dict[tuple[Geometry, int, int], ComparedRow] = {}
     for row in rows:
@@ -208,16 +228,15 @@ def main() -> None:
         identity = geometry(case), case["scale"], case["turn_deg"]
         if identity in unique:
             previous = unique[identity]
-            assert (row["reference"], row["library"]["status"]) == (
-                previous["reference"],
-                previous["library"]["status"],
-            )
+            if row["reference"] != previous["reference"] or row["library"]["status"] != previous["library"]["status"]:
+                raise ValueError(f"Contradictory decisions for {identity}")
         else:
             unique[identity] = row
-    assert len(unique) == 621
+    if len(unique) != 621:
+        raise ValueError(f"Expected 621 distinct initial queries, found {len(unique)}")
     with (
-        ProcessPoolExecutor(max_workers=4) as pool,
-        (DATA / "model-comparison.jsonl").open("w") as output,
+        study_pool(max_workers=4) as pool,
+        (run_dir / "model-comparison.jsonl").open("x") as output,
     ):
         futures = [pool.submit(compare, row) for row in unique.values()]
         for count, future in enumerate(as_completed(futures), 1):
@@ -236,7 +255,8 @@ def main() -> None:
             if shape == g and scale == 2
         )
     }
-    assert len(empty) == 7
+    if len(empty) != 7:
+        raise ValueError(f"Expected seven geometries needing wider turns, found {len(empty)}")
     extensions: list[CaseInput] = []
     for g in sorted(empty):
         original = unique[(g, 2, 0)]["case"]
@@ -246,8 +266,8 @@ def main() -> None:
             case["query"]["a"]["target_deg"] = case["query"]["a"]["heading_deg"] + turn
             extensions.append(case)
     with (
-        ProcessPoolExecutor(max_workers=4) as pool,
-        (DATA / "doubled-wider.jsonl").open("w") as output,
+        study_pool(max_workers=4) as pool,
+        (run_dir / "doubled-wider.jsonl").open("x") as output,
     ):
         futures = [pool.submit(wider, case) for case in extensions]
         for count, future in enumerate(as_completed(futures), 1):
@@ -256,14 +276,17 @@ def main() -> None:
             output.flush()
             if count % 20 == 0 or count == len(futures):
                 print(f"Doubled wider turns: {count}/{len(futures)}", flush=True)
-    assert source_hashes() == before
-    (DATA / "comparison-manifest.json").write_text(json.dumps(before, indent=2) + "\n")
     compared: list[Comparison] = [
-        json.loads(line) for line in (DATA / "model-comparison.jsonl").read_text().splitlines()
+        json.loads(line) for line in (run_dir / "model-comparison.jsonl").read_text().splitlines()
     ]
     counts = Counter((r["corners"], r["constant"]["status"], r["variable_reference"]) for r in compared)
+    completed = study_hashes(run_dir)
+    if completed["sources"] != before["sources"]:
+        raise RuntimeError("Study sources or inputs changed during the comparison")
+    with (run_dir / "comparison-manifest.json").open("x") as manifest:
+        manifest.write(json.dumps(completed, indent=2) + "\n")
     print(json.dumps({str(k): v for k, v in counts.items()}, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    run_isolated("paper.aviation_2027_abstract.compare_models", sys.argv[1:], REPOSITORY)
