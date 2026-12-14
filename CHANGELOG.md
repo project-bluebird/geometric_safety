@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## [0.5.0](https://github.com/project-bluebird/geometric_safety/releases/tag/v0.5.0)
 
 ### Checking aircraft pairs
 
 - `HeadingMotion.from_knots` takes lower and upper speed limits in knots. `HeadingPair` checks the same pair of aircraft over different lookahead periods. The optional `VerticalSeparation` accounts for changes of level.
 - `HeadingPair.relevance_mask` identifies prediction intervals over which separation is assured. Intervals marked `True` still require assessment. See the [overtaking example](README.md#filter-prediction-intervals).
+- The initial check for a turn uses each aircraft's own speed limits and a tighter bound on how far speed changes can displace it.
 - `KT_TO_MPS`, `NMI_TO_M` and `compute_relative_velocity_hull` are available from the package root.
 
 ### Changes for existing applications
@@ -15,7 +16,7 @@
 - With flight-level rounding enabled, the nominal-speed functions now apply the grid tolerance (`1e-9` FL per band edge) at level-off. If the rounded gap meets the vertical minimum, the lateral check can end there. `VerticalSeparation` also requires the unrounded gap to meet the minimum.
 - Vertical rounding raises `ValueError` if the absolute grid index exceeds `2**52`.
 - Near a numerical limit, the lateral check may be unable to confirm separation. Missing distance or time diagnostics give no assurance of separation. See [numerical limits](docs/motion-models.md#numerical-limits).
-- The package supports Python 3.13 and 3.14. The visualiser and research tools run from the checkout. Application code should import from the [public API](docs/api.md).
+- The package supports Python 3.13 and 3.14. Matplotlib is now a development dependency. The visualiser helpers in `geometric_safety.demo_utils` have moved to `scripts/` in the source checkout.
 
 ### Reproduction
 

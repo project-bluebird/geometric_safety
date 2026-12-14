@@ -8,28 +8,28 @@ The [worked examples](docs/usage-guide.md) include a comparison of ten candidate
 
 ## Installation
 
-The examples require Python 3.13 or 3.14 and the development version of `geometric_safety`. The `v0.4.1` release does not include `HeadingPair`. Run the [overtaking example](#filter-prediction-intervals) from the repository root with [uv](https://docs.astral.sh/uv/).
+`geometric_safety` supports Python 3.13 and 3.14. To install v0.5.0 with [uv](https://docs.astral.sh/uv/), run the following from the project directory.
 
 ```bash
-uv run -m examples.relevance_mask
+uv add "git+https://github.com/project-bluebird/geometric_safety.git@v0.5.0"
 ```
 
-Numba compiles the numerical routines on first use. This can take several seconds. The example prints `Skip the first 168 seconds.`
-
-For a project in a neighbouring directory, run `uv add ../geometric_safety` from that project. Its `pyproject.toml` must specify a compatible Python version range.
+The project's `pyproject.toml` must specify a compatible Python version range.
 
 ```toml
 [project]
 requires-python = ">=3.13,<3.15"
 ```
 
-To install a particular revision from GitHub, replace `<commit>` with its full commit hash.
+Keep the project's `uv.lock` file for reproducibility. For a local checkout in a neighbouring directory, use `uv add ../geometric_safety` and record the library revision separately. A file named `geometric_safety.py` in the application directory can hide the installed package.
+
+To try the [overtaking example](#filter-prediction-intervals), run the following from the root of the library repository.
 
 ```bash
-uv add "git+https://github.com/project-bluebird/geometric_safety.git@<commit>"
+uv run -m examples.relevance_mask
 ```
 
-Keep the project's `uv.lock` file for reproducibility. For a local installation, record the library revision separately. A file named `geometric_safety.py` in the application directory can hide the installed package.
+Numba compiles the numerical routines on first use. This can take several seconds. The example prints `Skip the first 168 seconds.`
 
 ## Check a heading instruction
 

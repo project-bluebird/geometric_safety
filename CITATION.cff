@@ -1,6 +1,7 @@
 cff-version: 1.2.0
 message: "If you use geometric_safety in research, please cite the software and identify the release or commit used."
 title: "geometric_safety"
+version: "0.5.0"
 type: software
 authors:
   - family-names: "De Ath"
