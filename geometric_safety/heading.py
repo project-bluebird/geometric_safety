@@ -1,27 +1,28 @@
-"""Assurance for a prescribed heading law with speed varying over the whole horizon.
+"""Check lateral separation when each aircraft's speed can vary during a turn.
 
-The nominal law is one immediate, fixed-rate shortest turn, followed by its target
-heading. Speeds may be any measurable profiles inside the declared intervals.
-Coordinates are Cartesian east/north metres, headings are clockwise from north.
+Each aircraft turns immediately at a fixed rate along the shorter arc, then
+maintains its target heading. Positions are in metres east and north. Headings
+are measured clockwise from north.
 
-At each time, the mean speed of each aircraft lies in its declared interval.
-The constant-speed hull therefore contains the displacement at those means.
-A displacement allowance covers the difference between that approximation
-and the actual speed profiles. A separate refinement bounds speed-profile
-projections directly. Both checks include the declared position, velocity
-and heading errors. See docs/motion-models.md for the enclosure derivation.
+At any time, each aircraft's mean speed so far lies within its speed limits.
+The constant-speed hull contains the relative displacement obtained by flying
+at those mean speeds. An allowance bounds the change in displacement due to
+speed variation during the turn. A second check bounds the projections of the
+variable-speed trajectories directly. Both checks include the specified errors.
 
-The executed relative velocity must admit the decomposition
-s_A(t) u(psi_A(t) + delta_A(t)) - s_B(t) u(psi_B(t) + delta_B(t)) + e(t).
-Here psi is the prescribed law, each s is in its declared interval, each
-circular direction deviation delta is bounded by heading_deviation_max_deg,
-and ||e(t)|| is bounded by relative_velocity_error_mps. The initial relative
-position error is bounded by relative_position_error_m. Bounds hold pointwise.
+The relative velocity must have the form
 
-This is an exact-real enclosure argument, using the existing numerical kernel.
-Its empirical floating-point guard is not a proved error bound for all inputs.
-A certified_safe result inherits that numerical limitation and assumes the
-caller's motion declarations and deviation bounds hold throughout the horizon.
+    s_A(t) u(psi_A(t) + delta_A(t)) - s_B(t) u(psi_B(t) + delta_B(t)) + e(t).
+
+Here u is the unit vector along a heading and psi is the prescribed heading.
+Each speed s may be any measurable function within the given limits. The
+angular error delta must stay within heading_deviation_max_deg for each
+aircraft, and ||e(t)|| must stay within relative_velocity_error_mps. The
+initial relative position error is bounded by relative_position_error_m.
+
+The bounds in docs/motion-models.md assume exact arithmetic. The numerical
+margins have been tested empirically. A general bound on floating-point
+error remains unproved.
 """
 
 from dataclasses import dataclass, replace
@@ -52,7 +53,7 @@ from geometric_safety.relevant_aircraft import (
 from geometric_safety.util import KT_TO_MPS, heading_diff
 
 # Even a short interval can require different separating directions.
-# Share the extra bisections across the query to limit the cost of close passes.
+# Limit the total number of extra subdivisions for close encounters.
 TURN_EXTRA_SPLITS = 16
 
 # Matches the exclusion band used to validate the profile refinement.
@@ -60,11 +61,10 @@ TURN_EXTRA_SPLITS = 16
 PROFILE_REFINEMENT_MARGIN_M = 25.0
 PROFILE_REFINEMENT_MAX_CELLS = 4096
 
+type RealScalar = float | np.floating | np.integer
 
-type _Scalar = float | np.floating | np.integer
 
-
-def _finite_float(name: str, value: _Scalar, *, nonnegative: bool = False) -> float:
+def _finite_float(name: str, value: RealScalar, *, nonnegative: bool = False) -> float:
     """A lossy conversion can reverse a turn or shrink a required gap."""
     if type(value) is float:
         result = value
@@ -87,7 +87,7 @@ def _finite_float(name: str, value: _Scalar, *, nonnegative: bool = False) -> fl
     return result
 
 
-def _speed_limits(lower: _Scalar, upper: _Scalar, unit: Literal["kt", "mps"]) -> tuple[float, float]:
+def _speed_limits(lower: RealScalar, upper: RealScalar, unit: Literal["kt", "mps"]) -> tuple[float, float]:
     lo = _finite_float(f"speed_min_{unit}", lower, nonnegative=True)
     hi = _finite_float(f"speed_max_{unit}", upper, nonnegative=True)
     if lo > hi:
@@ -97,19 +97,43 @@ def _speed_limits(lower: _Scalar, upper: _Scalar, unit: Literal["kt", "mps"]) ->
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HeadingMotion:
-    """Declare one aircraft's horizontal motion, in degrees, seconds and m/s.
+    """Describe an immediate turn followed by flight on the target heading.
 
-    speed_min_mps <= s(t) <= speed_max_mps must hold for the complete horizon,
-    including any climb/descent and the maintained-heading continuation. No
-    acceleration law is required. turn_rate_deg_s is a nonnegative magnitude;
-    the shortest signed heading difference selects direction, with -180 at a tie.
+    Parameters
+    ----------
+    heading0_deg : float
+        Initial heading in degrees clockwise from north.
+    target_heading_deg : float
+        Heading to maintain after the turn. Use the initial heading for
+        straight flight.
+    turn_rate_deg_s : float
+        Nonnegative turn-rate magnitude in degrees per second. A change
+        of heading requires a positive rate.
+    speed_min_mps, speed_max_mps : float
+        Nonnegative lower and upper speed limits in m/s, valid throughout
+        the turn and subsequent flight. Speed may vary within the limits.
+    turn_direction : {'shortest', 'left', 'right'}, optional
+        Only 'shortest' is supported. A 180-degree tie turns left.
+    heading_law : {'fixed_rate', 'speed_dependent', 'route_turn'}, optional
+        Only 'fixed_rate' is supported.
+    turn_delay_s : float, optional
+        Time until the turn starts. Only zero is supported.
+    heading_deviation_max_deg : float, optional
+        Bound in [0, 180] on the angular difference between the actual and
+        prescribed directions at every instant.
 
-    heading_deviation_max_deg bounds the circular direction difference of each
-    speed-bounded velocity component from the prescribed law at every instant, not a
-    target-heading or turn-rate tolerance. A separate relative_velocity_error_mps
-    can bound additive relative velocity disturbances, including residual wind.
-    These declarations do not establish that an arbitrary wind/heading model
-    conforms. Directed turns, delays and speed-dependent laws are unsupported.
+    Raises
+    ------
+    ValueError
+        If the speed limits are reversed, a numeric field is non-finite or
+        a magnitude is outside its range.
+
+    Notes
+    -----
+    A motion outside the supported class gives an 'unsupported' result
+    when a lateral check is required. A heading deviation bounds the
+    instantaneous direction, including during the turn. It cannot be
+    inferred from the target-heading error alone.
     """
 
     heading0_deg: float
@@ -150,8 +174,8 @@ class HeadingMotion:
         cls,
         *,
         heading0_deg: float,
-        speed_min_kt: _Scalar,
-        speed_max_kt: _Scalar,
+        speed_min_kt: RealScalar,
+        speed_max_kt: RealScalar,
         target_heading_deg: float | None = None,
         turn_rate_deg_s: float = 0.0,
         turn_direction: Literal["shortest", "left", "right"] = "shortest",
@@ -159,10 +183,46 @@ class HeadingMotion:
         turn_delay_s: float = 0.0,
         heading_deviation_max_deg: float = 0.0,
     ) -> Self:
-        """Declare speed limits in knots. Omit the target to maintain heading.
+        """Construct a motion from lower and upper speed limits in knots.
 
-        For a turn, supply the target and a positive rate in degrees per second.
-        The two limits are absolute speeds, converted to m/s using 1852/3600.
+        Parameters
+        ----------
+        heading0_deg : float
+            Initial heading in degrees clockwise from north.
+        speed_min_kt, speed_max_kt : float
+            Nonnegative lower and upper speeds throughout the horizon.
+        target_heading_deg : float, optional
+            Target heading in degrees. Omit to maintain the initial heading.
+        turn_rate_deg_s : float, optional
+            Nonnegative turn-rate magnitude in degrees per second. A change
+            of heading requires a positive rate.
+        turn_direction : {'shortest', 'left', 'right'}, optional
+            Only 'shortest' is supported. A 180-degree tie turns left.
+        heading_law : {'fixed_rate', 'speed_dependent', 'route_turn'}, optional
+            Only 'fixed_rate' is supported.
+        turn_delay_s : float, optional
+            Time until the turn starts. Only zero is supported.
+        heading_deviation_max_deg : float, optional
+            Bound in [0, 180] on the angular difference between the actual and
+            prescribed directions at every instant.
+
+        Returns
+        -------
+        HeadingMotion
+            Motion with both speed limits converted to m/s using 1852/3600.
+
+        Raises
+        ------
+        ValueError
+            If the speed interval or any other numeric field is invalid.
+
+        Examples
+        --------
+        >>> from geometric_safety import HeadingMotion
+        >>> turn = HeadingMotion.from_knots(heading0_deg=90, target_heading_deg=110,
+        ...                                 turn_rate_deg_s=1, speed_min_kt=340, speed_max_kt=360)
+        >>> round(turn.speed_max_mps, 1)
+        185.2
         """
         lower, upper = _speed_limits(speed_min_kt, speed_max_kt, "kt")
         return cls(
@@ -189,26 +249,42 @@ class _HeadingDecision:
 
 @dataclass(frozen=True, slots=True)
 class HeadingAssuranceResult(_HeadingDecision):
-    """An acceptance decision and surrogate constant-speed hull diagnostics.
+    """Decision and distance diagnostics for a lateral check.
 
-    unresolved does not assert a conflict. unsupported means no certificate was
-    attempted for the declared motion class; its inflation_m is zero.
+    Attributes
+    ----------
+    status : {'certified_safe', 'unresolved', 'unsupported'}
+        'certified_safe' confirms separation throughout the requested horizon.
+        'unresolved' means that the aircraft may lose separation or that the
+        bound was inconclusive. 'unsupported' means the required lateral check
+        falls outside the motion model.
+    reason : str
+        Description of the result. Use ``status`` for decisions in code.
+    inflation_m : float
+        Displacement allowance added to the threshold for the constant-speed
+        hull check, in metres. Zero for unsupported motion.
+    diagnostic_kind : {'straight_minimum', 'sampled_minimum', 'interval_bound'} or None
+        Source of the base distance. None when no diagnostic is available.
+    base_min_distance_m : float or None
+        Distance in metres before the allowance. Depending on the kind, this
+        is the straight-hull minimum, the smallest sampled distance during a
+        turning check, or a lower bound on one interval.
+    base_closest_time_s : float or None
+        Reconstructed straight-hull time or sample time in seconds, if
+        available. An interval bound has no closest time.
+    base_bound_interval_s : tuple of float or None
+        Endpoints in seconds for an interval bound.
+    profile_min_distance_lower_bound_m : float or None
+        If direct speed-profile refinement certified separation, its lower
+        bound over the entire horizon, including declared errors, in metres.
+    profile_bound_interval_s : tuple of float or None
+        Interval in seconds that supplied the weakest direct bound.
 
-    diagnostic_kind identifies how base_min_distance_m was calculated. A
-    straight_minimum comes from the straight hull projection. A sampled_minimum
-    is the smallest sampled turn-hull distance, not a continuous-time minimum.
-    An interval_bound is a lower bound over base_bound_interval_s and has no
-    base_closest_time_s. Otherwise base_closest_time_s is the time reconstructed
-    from the straight hull projection or the sample time. A numerical fallback
-    can replace the hull by an enclosing rectangle, whose closest point may
-    be unreachable. The base diagnostics describe the constant-speed hull
-    before applying the envelope. Queries with no diagnostics have kind None.
-
-    When profile_min_distance_lower_bound_m is present, a separate speed-profile
-    certificate established acceptance. This lower bound includes the declared
-    displacement errors and covers the whole horizon; profile_bound_interval_s
-    identifies its weakest interval. The base diagnostics retain their original
-    constant-speed meaning and may not establish separation on their own.
+    Notes
+    -----
+    A sampled minimum can miss a closer approach between samples. A
+    numerical fallback can also enclose the hull in a rectangle whose
+    nearest point is unreachable. Use the status for the decision.
     """
 
     inflation_m: float
@@ -352,25 +428,48 @@ def certify_heading_separation(
     relative_position_error_m: float = 0.0,
     relative_velocity_error_mps: float = 0.0,
 ) -> HeadingAssuranceResult:
-    """Certify separation over [0, horizon_s] for the declared horizontal class.
+    """Check lateral separation over a closed time interval.
 
-    relative_position_m is A minus B in one Cartesian east/north frame. The
-    separation threshold and initial relative-position error are metres; the
-    additive relative-velocity error is m/s. Common additive drift cancels in
-    relative motion; otherwise the caller must supply a valid disturbance bound.
+    Parameters
+    ----------
+    relative_position_m : tuple of float
+        Initial position of A minus B in metres, east first and north second.
+    a, b : HeadingMotion
+        Motions of aircraft A and B from the same initial time.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    horizon_s : float
+        Time in seconds from the common start, including both endpoints.
+    relative_position_error_m : float, optional
+        Upper bound on the magnitude of the initial relative-position error, in metres.
+    relative_velocity_error_mps : float, optional
+        Upper bound on the magnitude of any additional relative-velocity error
+        throughout the check, in m/s. Common additive drift cancels.
 
-    Straight flight needs only a single hull projection. For turns, the
-    first check compares a constant-speed enclosure with the threshold plus
-    the maximum deviation envelope. If that check is inconclusive, the solver
-    can test the speed profiles directly. This second check includes all
-    declared errors and requires 25 m of additional clearance, matching the
-    exclusion band used in its numerical validation.
+    Returns
+    -------
+    HeadingAssuranceResult
+        Decision and distance diagnostics. Exclude the pair only when
+        ``result.status == "certified_safe"``.
 
-    Only certified_safe permits excluding the pair. Motion outside the
-    prescribed class returns unsupported. If the solver cannot certify
-    separation, including when the geometry exceeds its numerical range,
-    it returns unresolved. The floating-point guard is empirical. For a combined
-    lateral and vertical check, use certify_heading_separation_with_vertical.
+    Raises
+    ------
+    ValueError
+        If a numeric input is invalid, for example a negative separation
+        threshold or a non-finite position.
+
+    Notes
+    -----
+    Straight flight needs one projection. For turns, the first check
+    compares the constant-speed hull with the threshold plus a displacement
+    allowance. A second check can bound varying speeds directly and requires
+    25 m of additional clearance. The numerical margins are empirical.
+    Queries outside the numerical range return 'unresolved'.
+
+    See Also
+    --------
+    HeadingPair : Reuse the same inputs across multiple horizons.
+    certify_heading_separation_with_vertical : Include guaranteed vertical progress.
     """
     horizon = _finite_float("horizon_s", horizon_s, nonnegative=True)
     position, threshold, position_error, velocity_error = _validated_heading_inputs(

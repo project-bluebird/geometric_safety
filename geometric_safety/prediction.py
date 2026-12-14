@@ -17,9 +17,9 @@ from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
     HeadingAssuranceResult,
     HeadingMotion,
+    RealScalar,
     _certify_heading_separation,
     _finite_float,
-    _Scalar,
     _validated_heading_inputs,
 )
 from geometric_safety.vertical import DEFAULT_VERTICAL_ROUNDING_FL, DEFAULT_VERTICAL_SEPARATION_FL
@@ -27,14 +27,39 @@ from geometric_safety.vertical import DEFAULT_VERTICAL_ROUNDING_FL, DEFAULT_VERT
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class VerticalSeparation:
-    """Altitude bands for a pair progressing immediately towards selected levels.
+    """Describe the change of level for each aircraft and the required vertical gap.
 
-    Both aircraft must maintain at least the declared climb or descent rate
-    until they reach their selected levels, without overshoot. With a zero
-    minimum the check cannot assume any progress. A resolution time applies to all horizons
-    from this same initial state. None means the full lateral check is needed.
-    A required gap of zero can admit coincident levels. Omit vertical from
-    the pair for lateral-only checking.
+    Parameters
+    ----------
+    a_current_fl, a_selected_fl, b_current_fl, b_selected_fl : float
+        Current and selected flight levels of each aircraft (one FL is 100 ft).
+    minimum_vertical_rate_fpm : float
+        Minimum climb or descent magnitude in ft/min, shared by both aircraft.
+        A value of zero allows either aircraft to remain at its current level.
+    required_vertical_gap_fl : float, optional
+        Required gap between the remaining altitude bands in flight levels.
+        Zero permits coincident levels.
+    vertical_rounding_fl : int, optional
+        Flight-level grid for conservative rounding. Zero disables rounding.
+
+    Attributes
+    ----------
+    resolution_time_s : float or None
+        Time after which the bands remain separated, measured from the
+        initial state. None requires checking the full lateral horizon.
+
+    Raises
+    ------
+    ValueError
+        If a level is non-finite, a magnitude is negative or the rounding
+        grid is invalid.
+
+    Notes
+    -----
+    Each aircraft must move towards its selected level immediately at or
+    above the minimum rate, without overshoot, then maintain that level.
+    The levels are treated as exact. The horizontal speed bounds must include
+    any changes during the climb or descent.
     """
 
     a_current_fl: float
@@ -73,12 +98,49 @@ class VerticalSeparation:
 
 @dataclass(frozen=True, slots=True)
 class HeadingPair:
-    """Two simultaneous motion declarations and a separation requirement.
+    """Check the same two aircraft over one or more prediction horizons.
 
-    Supply A minus B in metres east and north, or use from_latlon. Each
-    horizon starts at the same instant. The speed limits and any error bounds
-    must hold throughout the interval checked. Construct a new pair when the
-    initial state changes.
+    Parameters
+    ----------
+    a, b : HeadingMotion
+        Motions of aircraft A and B from the same initial time.
+    relative_position_m : tuple of float
+        Initial position of A minus B in metres, east first and north second.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    relative_position_error_m : float, optional
+        Upper bound on the magnitude of the initial relative-position error, in metres.
+    relative_velocity_error_mps : float, optional
+        Upper bound on the magnitude of any additional relative-velocity error
+        throughout the check, in m/s. Common additive drift cancels.
+    vertical : VerticalSeparation, optional
+        Altitude bands for this pair. Omit for a lateral check alone.
+
+    Raises
+    ------
+    ValueError
+        If a numeric input is invalid, for example a negative separation
+        threshold or a non-finite position.
+
+    Notes
+    -----
+    Every check starts at the same instant. Construct a new pair after a
+    state update. Use ``HeadingPair.from_latlon`` for geographic positions.
+
+    Examples
+    --------
+    A trails B by 12 NM and can close at up to 120 kt. At that rate the
+    gap can reach 6 NM after three minutes.
+
+    >>> from geometric_safety import HeadingMotion, HeadingPair, NMI_TO_M
+    >>> a = HeadingMotion.from_knots(heading0_deg=0, speed_min_kt=300, speed_max_kt=370)
+    >>> b = HeadingMotion.from_knots(heading0_deg=0, speed_min_kt=250, speed_max_kt=350)
+    >>> pair = HeadingPair(a, b, relative_position_m=(0, -12 * NMI_TO_M),
+    ...                    separation_threshold_m=6 * NMI_TO_M)
+    >>> pair.check(120).status
+    'certified_safe'
+    >>> pair.relevance_mask(steps=4, step_s=60).tolist()
+    [False, False, True, True]
     """
 
     a: HeadingMotion
@@ -108,19 +170,51 @@ class HeadingPair:
         a: HeadingMotion,
         b: HeadingMotion,
         *,
-        a_lat: _Scalar,
-        a_lon: _Scalar,
-        b_lat: _Scalar,
-        b_lon: _Scalar,
+        a_lat: RealScalar,
+        a_lon: RealScalar,
+        b_lat: RealScalar,
+        b_lon: RealScalar,
         separation_threshold_m: float,
         relative_position_error_m: float = 0.0,
         relative_velocity_error_mps: float = 0.0,
         vertical: VerticalSeparation | None = None,
     ) -> Self:
-        """Convert simultaneous positions in degrees to a local plane centred on A.
+        """Construct a pair in a local east/north plane centred on A.
 
-        Both headings use the same north axis. Any projection and heading-frame
-        errors must be included in the caller's bounds.
+        Parameters
+        ----------
+        a, b : HeadingMotion
+            Motions of aircraft A and B from the same initial time.
+        a_lat, a_lon, b_lat, b_lon : float
+            Simultaneous positions in degrees, with east-positive longitudes.
+            Latitudes must lie strictly between the poles and longitudes in
+            [-180, 180]. A longitude difference of exactly 180 degrees is ambiguous.
+        separation_threshold_m : float
+            Required horizontal separation in metres.
+        relative_position_error_m : float, optional
+            Upper bound on the magnitude of the initial relative-position error, in metres.
+        relative_velocity_error_mps : float, optional
+            Upper bound on the magnitude of any additional relative-velocity error
+            throughout the check, in m/s. Common additive drift cancels.
+        vertical : VerticalSeparation, optional
+            Altitude bands for this pair. Omit for a lateral check alone.
+
+        Returns
+        -------
+        HeadingPair
+            Pair with A minus B expressed in metres.
+
+        Raises
+        ------
+        ValueError
+            If a coordinate is outside the stated range, the longitude difference
+            is ambiguous or a separation or error bound is invalid.
+
+        Notes
+        -----
+        The projection is local to A and uses the shorter longitude difference.
+        Both headings refer to the same north axis. Include any projection and
+        heading-frame errors in the declared bounds.
         """
         return cls(
             a,
@@ -133,11 +227,23 @@ class HeadingPair:
         )
 
     def check(self, horizon_s: float) -> HeadingAssuranceResult | CombinedHeadingAssuranceResult:
-        """Check [0, horizon_s] and include vertical separation if supplied.
+        """Check separation throughout the requested horizon.
 
-        Only a certified_safe result permits excluding the pair. A pair with
-        vertical declarations returns the combined result and its lateral
-        diagnostics, otherwise the result is the lateral check itself.
+        Parameters
+        ----------
+        horizon_s : float
+            Time in seconds from the common start, including both endpoints.
+
+        Returns
+        -------
+        HeadingAssuranceResult or CombinedHeadingAssuranceResult
+            Lateral result, or combined result if vertical data were supplied.
+            Exclude the pair only when ``result.status == "certified_safe"``.
+
+        Raises
+        ------
+        ValueError
+            If the horizon is negative, non-finite or loses precision on conversion.
         """
         horizon = _finite_float("horizon_s", horizon_s, nonnegative=True)
         if self.vertical is None:
@@ -162,14 +268,33 @@ class HeadingPair:
         )
 
     def relevance_mask(self, *, steps: int | np.integer, step_s: float) -> NDArray[np.bool_]:
-        """Return True for prediction intervals still requiring assessment.
+        """Identify prediction intervals that still require assessment.
 
-        Entry i covers [i * step_s, (i + 1) * step_s]. False entries form a
-        prefix covered by one successful check from time zero. A True entry
-        need not contain a conflict and the first True is not an onset time.
-        Supply a positive integer count up to 2**53 and a finite positive
-        step duration. The final endpoint must be finite. Unsupported motion
-        retains all intervals when lateral checking is required.
+        Parameters
+        ----------
+        steps : int
+            Number of intervals, between 1 and 2**53 inclusive.
+        step_s : float
+            Duration in seconds of each interval. Must be finite and positive.
+
+        Returns
+        -------
+        numpy.ndarray of bool
+            One entry per interval. Entry i covers [i * step_s, (i + 1) * step_s].
+            False marks an initial sequence of intervals for which the check
+            confirms separation. True marks intervals for further assessment.
+
+        Raises
+        ------
+        ValueError
+            If the count or duration is invalid or the last endpoint overflows.
+
+        Notes
+        -----
+        The search may leave some intervals for further assessment even when
+        a longer check could confirm separation. The first True entry does
+        not predict when a conflict will occur. All entries are True if the
+        required lateral check is unsupported.
         """
         # Every index used in the fused multiply-add must be exactly representable.
         if isinstance(steps, bool) or not isinstance(steps, Integral) or not 1 <= steps <= 2**53:
@@ -194,8 +319,8 @@ class HeadingPair:
         if full.status == "unsupported":
             return mask
 
-        # Every endpoint at or beyond vertical resolution would repeat the
-        # same failed lateral check. Only a certificate can advance clear.
+        # Once the altitude bands separate, extending the horizon repeats
+        # the same lateral check. Only a shorter interval can change the result.
         failed_end = full.lateral_horizon_s if isinstance(full, CombinedHeadingAssuranceResult) else horizon
         clear, upper = 0, steps
         while upper - clear > 1:

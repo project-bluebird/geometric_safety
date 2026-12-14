@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from geometric_safety import (
+    RealScalar,
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
     catch_up_projection_interval_with_turns_and_vertical,
@@ -27,7 +28,6 @@ from geometric_safety.vertical import (
 )
 from paper.instrumentation import python_function
 
-type RealScalar = float | np.integer | np.floating
 type LegacyKind = Literal["straight", "turning", "straight_vertical", "turning_vertical"]
 type LegacyResult = tuple[bool, float, float] | tuple[bool, float, float, float]
 
