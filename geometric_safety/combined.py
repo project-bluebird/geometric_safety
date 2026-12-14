@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 import math
 from numbers import Integral
-from typing import Literal
 
 import numba
 import numpy as np
@@ -12,8 +11,9 @@ from geometric_safety.heading import (
     HeadingAssuranceResult,
     HeadingMotion,
     _certify_heading_separation,
-    _require_nonnegative_finite,
-    _validated_heading_query,
+    _finite_float,
+    _HeadingDecision,
+    _validated_heading_inputs,
 )
 from geometric_safety.relevant_aircraft import (
     TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT,
@@ -36,7 +36,7 @@ from geometric_safety.vertical import (
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CombinedHeadingAssuranceResult:
+class CombinedHeadingAssuranceResult(_HeadingDecision):
     """Combined acceptance over the requested horizon and its supporting checks.
 
     vertical_resolution_time_s is a time from which the declared altitude bands
@@ -51,8 +51,6 @@ class CombinedHeadingAssuranceResult:
     not establish a conflict; unsupported comes from a required lateral check.
     """
 
-    status: Literal["certified_safe", "unresolved", "unsupported"]
-    reason: str
     vertical_resolution_time_s: float | None
     lateral_horizon_s: float
     lateral_result: HeadingAssuranceResult | None
@@ -104,23 +102,44 @@ def certify_heading_separation_with_vertical(
     Speed-profile refinement uses the shortened lateral horizon and the same
     declared error allowances.
     """
-    threshold, horizon, position_error, velocity_error = _validated_heading_query(
+    horizon = _finite_float("horizon_s", horizon_s, nonnegative=True)
+    position, threshold, position_error, velocity_error = _validated_heading_inputs(
         relative_position_m,
         separation_threshold_m,
-        horizon_s,
         relative_position_error_m,
         relative_velocity_error_mps,
     )
-    for name, level in (
-        ("a_current_fl", a_current_fl),
-        ("a_selected_fl", a_selected_fl),
-        ("b_current_fl", b_current_fl),
-        ("b_selected_fl", b_selected_fl),
-    ):
-        if not math.isfinite(level):
-            raise ValueError(f"{name} must be finite")
-    _require_nonnegative_finite("minimum_vertical_rate_fpm", minimum_vertical_rate_fpm)
-    _require_nonnegative_finite("required_vertical_gap_fl", required_vertical_gap_fl)
+    resolution_s = _validated_vertical_resolution_s(
+        a_current_fl,
+        a_selected_fl,
+        b_current_fl,
+        b_selected_fl,
+        minimum_vertical_rate_fpm,
+        required_vertical_gap_fl,
+        vertical_rounding_fl,
+    )
+    return _certify_combined_heading(
+        position,
+        a,
+        b,
+        threshold=threshold,
+        horizon=horizon,
+        position_error=position_error,
+        velocity_error=velocity_error,
+        resolution_s=resolution_s,
+    )
+
+
+def _validated_vertical_resolution_s(
+    a_current_fl: float,
+    a_selected_fl: float,
+    b_current_fl: float,
+    b_selected_fl: float,
+    minimum_vertical_rate_fpm: float,
+    required_vertical_gap_fl: float,
+    vertical_rounding_fl: int | np.integer,
+) -> float | None:
+    """Validate the altitude declarations and verify the time once per pair."""
     if (
         isinstance(vertical_rounding_fl, bool)
         or not isinstance(vertical_rounding_fl, Integral)
@@ -128,15 +147,29 @@ def certify_heading_separation_with_vertical(
     ):
         raise ValueError("vertical_rounding_fl must be a nonnegative integer")
 
-    resolution_s = _conservative_vertical_resolution_time_s(
-        float(a_current_fl),
-        float(a_selected_fl),
-        float(b_current_fl),
-        float(b_selected_fl),
-        float(minimum_vertical_rate_fpm),
-        float(required_vertical_gap_fl),
+    return _conservative_vertical_resolution_time_s(
+        _finite_float("a_current_fl", a_current_fl),
+        _finite_float("a_selected_fl", a_selected_fl),
+        _finite_float("b_current_fl", b_current_fl),
+        _finite_float("b_selected_fl", b_selected_fl),
+        _finite_float("minimum_vertical_rate_fpm", minimum_vertical_rate_fpm, nonnegative=True),
+        _finite_float("required_vertical_gap_fl", required_vertical_gap_fl, nonnegative=True),
         int(vertical_rounding_fl),
     )
+
+
+def _certify_combined_heading(
+    relative_position_m: tuple[float, float],
+    a: HeadingMotion,
+    b: HeadingMotion,
+    *,
+    threshold: float,
+    horizon: float,
+    position_error: float,
+    velocity_error: float,
+    resolution_s: float | None,
+) -> CombinedHeadingAssuranceResult:
+    """Check a validated pair using the verified time for its altitude bands."""
     if resolution_s == 0.0:
         return CombinedHeadingAssuranceResult(
             status="certified_safe",
@@ -151,7 +184,13 @@ def certify_heading_separation_with_vertical(
         )
     )
     lateral_result = _certify_heading_separation(
-        relative_position_m, a, b, threshold, lateral_horizon_s, position_error, velocity_error
+        relative_position_m,
+        a,
+        b,
+        separation_threshold_m=threshold,
+        horizon_s=lateral_horizon_s,
+        relative_position_error_m=position_error,
+        relative_velocity_error_mps=velocity_error,
     )
     if lateral_result.status != "certified_safe":
         reason = f"required lateral check: {lateral_result.reason}"

@@ -26,7 +26,7 @@ caller's motion declarations and deviation bounds hold throughout the horizon.
 
 from dataclasses import dataclass, replace
 import math
-from typing import Literal
+from typing import Literal, Never, Self
 
 import numba
 import numpy as np
@@ -49,7 +49,7 @@ from geometric_safety.relevant_aircraft import (
     _straight_displacement_hull,
     _straight_hull_projection_interval,
 )
-from geometric_safety.util import heading_diff
+from geometric_safety.util import KT_TO_MPS, heading_diff
 
 # Even a short interval can require different separating directions.
 # Share the extra bisections across the query to limit the cost of close passes.
@@ -59,6 +59,40 @@ TURN_EXTRA_SPLITS = 16
 # It is additional required clearance, not a proved bound on rounding error.
 PROFILE_REFINEMENT_MARGIN_M = 25.0
 PROFILE_REFINEMENT_MAX_CELLS = 4096
+
+
+type _Scalar = float | np.floating | np.integer
+
+
+def _finite_float(name: str, value: _Scalar, *, nonnegative: bool = False) -> float:
+    """A lossy conversion can reverse a turn or shrink a required gap."""
+    if type(value) is float:
+        result = value
+    else:
+        if isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a number, not a boolean")
+        # NumPy can round a wide integer when comparing it with a float.
+        if isinstance(value, np.integer):
+            value = int(value)
+        try:
+            result = float(value)
+        except OverflowError as exc:
+            raise ValueError(f"{name} must be finite in binary64") from exc
+        if math.isfinite(result) and value != result:
+            raise ValueError(f"{name} must be exactly representable in binary64")
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    if nonnegative and result < 0.0:
+        raise ValueError(f"{name} must be nonnegative")
+    return result
+
+
+def _speed_limits(lower: _Scalar, upper: _Scalar, unit: Literal["kt", "mps"]) -> tuple[float, float]:
+    lo = _finite_float(f"speed_min_{unit}", lower, nonnegative=True)
+    hi = _finite_float(f"speed_max_{unit}", upper, nonnegative=True)
+    if lo > hi:
+        raise ValueError(f"speed_max_{unit} must be at least speed_min_{unit}")
+    return lo, hi
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -95,26 +129,66 @@ class HeadingMotion:
             "heading0_deg",
             "target_heading_deg",
             "turn_rate_deg_s",
-            "speed_min_mps",
-            "speed_max_mps",
             "turn_delay_s",
             "heading_deviation_max_deg",
         ):
             value = getattr(self, name)
-            if not math.isfinite(value):
-                raise ValueError(f"{name} must be finite")
-            if name not in ("heading0_deg", "target_heading_deg") and value < 0.0:
-                raise ValueError(f"{name} must be nonnegative")
+            angle = name in ("heading0_deg", "target_heading_deg")
+            if angle and isinstance(value, (int, np.integer)) and abs(int(value)) > 2**53:
+                value = int(value) % 360
+            converted = _finite_float(name, value, nonnegative=not angle)
             if type(value) is not float:
-                object.__setattr__(self, name, float(value))
-        if self.speed_max_mps < self.speed_min_mps:
-            raise ValueError("speed_max_mps must be at least speed_min_mps")
+                object.__setattr__(self, name, converted)
+        lower, upper = _speed_limits(self.speed_min_mps, self.speed_max_mps, "mps")
+        object.__setattr__(self, "speed_min_mps", lower)
+        object.__setattr__(self, "speed_max_mps", upper)
         if self.heading_deviation_max_deg > 180.0:
             raise ValueError("heading_deviation_max_deg must be at most 180")
 
+    @classmethod
+    def from_knots(
+        cls,
+        *,
+        heading0_deg: float,
+        speed_min_kt: _Scalar,
+        speed_max_kt: _Scalar,
+        target_heading_deg: float | None = None,
+        turn_rate_deg_s: float = 0.0,
+        turn_direction: Literal["shortest", "left", "right"] = "shortest",
+        heading_law: Literal["fixed_rate", "speed_dependent", "route_turn"] = "fixed_rate",
+        turn_delay_s: float = 0.0,
+        heading_deviation_max_deg: float = 0.0,
+    ) -> Self:
+        """Declare speed limits in knots. Omit the target to maintain heading.
+
+        For a turn, supply the target and a positive rate in degrees per second.
+        The two limits are absolute speeds, converted to m/s using 1852/3600.
+        """
+        lower, upper = _speed_limits(speed_min_kt, speed_max_kt, "kt")
+        return cls(
+            heading0_deg=heading0_deg,
+            target_heading_deg=heading0_deg if target_heading_deg is None else target_heading_deg,
+            turn_rate_deg_s=turn_rate_deg_s,
+            speed_min_mps=lower * KT_TO_MPS,
+            speed_max_mps=upper * KT_TO_MPS,
+            turn_direction=turn_direction,
+            heading_law=heading_law,
+            turn_delay_s=turn_delay_s,
+            heading_deviation_max_deg=heading_deviation_max_deg,
+        )
+
 
 @dataclass(frozen=True, slots=True)
-class HeadingAssuranceResult:
+class _HeadingDecision:
+    status: Literal["certified_safe", "unresolved", "unsupported"]
+    reason: str
+
+    def __bool__(self) -> Never:
+        raise TypeError('Check result.status == "certified_safe" explicitly')
+
+
+@dataclass(frozen=True, slots=True)
+class HeadingAssuranceResult(_HeadingDecision):
     """An acceptance decision and surrogate constant-speed hull diagnostics.
 
     unresolved does not assert a conflict. unsupported means no certificate was
@@ -137,8 +211,6 @@ class HeadingAssuranceResult:
     constant-speed meaning and may not establish separation on their own.
     """
 
-    status: Literal["certified_safe", "unresolved", "unsupported"]
-    reason: str
     inflation_m: float
     base_min_distance_m: float | None = None
     base_closest_time_s: float | None = None
@@ -148,33 +220,21 @@ class HeadingAssuranceResult:
     profile_bound_interval_s: tuple[float, float] | None = None
 
 
-def _require_nonnegative_finite(name: str, value: float) -> None:
-    if not math.isfinite(value) or value < 0.0:
-        raise ValueError(f"{name} must be finite and nonnegative")
-
-
-def _validated_heading_query(
+def _validated_heading_inputs(
     relative_position_m: tuple[float, float],
     separation_threshold_m: float,
-    horizon_s: float,
     relative_position_error_m: float,
     relative_velocity_error_mps: float,
-) -> tuple[float, float, float, float]:
-    """Validate before either shortcut and use binary64 for all subsequent arithmetic."""
-    if len(relative_position_m) != 2 or not all(math.isfinite(value) for value in relative_position_m):
+) -> tuple[tuple[float, float], float, float, float]:
+    """Validate the time-independent inputs before either separation shortcut."""
+    if len(relative_position_m) != 2:
         raise ValueError("relative_position_m must contain two finite coordinates")
-    for name, value in (
-        ("separation_threshold_m", separation_threshold_m),
-        ("horizon_s", horizon_s),
-        ("relative_position_error_m", relative_position_error_m),
-        ("relative_velocity_error_mps", relative_velocity_error_mps),
-    ):
-        _require_nonnegative_finite(name, value)
+    east, north = relative_position_m
     return (
-        float(separation_threshold_m),
-        float(horizon_s),
-        float(relative_position_error_m),
-        float(relative_velocity_error_mps),
+        (_finite_float("relative_position_m[0]", east), _finite_float("relative_position_m[1]", north)),
+        _finite_float("separation_threshold_m", separation_threshold_m, nonnegative=True),
+        _finite_float("relative_position_error_m", relative_position_error_m, nonnegative=True),
+        _finite_float("relative_velocity_error_mps", relative_velocity_error_mps, nonnegative=True),
     )
 
 
@@ -312,14 +372,22 @@ def certify_heading_separation(
     it returns unresolved. The floating-point guard is empirical. For a combined
     lateral and vertical check, use certify_heading_separation_with_vertical.
     """
-    threshold, horizon, position_error, velocity_error = _validated_heading_query(
+    horizon = _finite_float("horizon_s", horizon_s, nonnegative=True)
+    position, threshold, position_error, velocity_error = _validated_heading_inputs(
         relative_position_m,
         separation_threshold_m,
-        horizon_s,
         relative_position_error_m,
         relative_velocity_error_mps,
     )
-    return _certify_heading_separation(relative_position_m, a, b, threshold, horizon, position_error, velocity_error)
+    return _certify_heading_separation(
+        position,
+        a,
+        b,
+        separation_threshold_m=threshold,
+        horizon_s=horizon,
+        relative_position_error_m=position_error,
+        relative_velocity_error_mps=velocity_error,
+    )
 
 
 @numba.njit(cache=True, fastmath=False)

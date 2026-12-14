@@ -11,6 +11,7 @@ from geometric_safety.geographic import (
     certify_heading_separation_with_vertical_from_latlon,
 )
 from geometric_safety.heading import HeadingAssuranceResult, HeadingMotion, certify_heading_separation
+from geometric_safety.prediction import HeadingPair, VerticalSeparation
 from geometric_safety.relevant_aircraft import (
     catch_up_projection_interval,
     catch_up_projection_interval_with_turns,
@@ -28,6 +29,8 @@ __all__ = [
     "CombinedHeadingAssuranceResult",
     "HeadingAssuranceResult",
     "HeadingMotion",
+    "HeadingPair",
+    "VerticalSeparation",
     "catch_up_projection_interval",
     "catch_up_projection_interval_with_turns",
     "catch_up_projection_interval_with_turns_and_vertical",

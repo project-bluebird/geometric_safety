@@ -4,6 +4,7 @@ import pytest
 
 from geometric_safety import (
     VERTICAL_OVERLAP_NEVER_RESOLVES_S,
+    VerticalSeparation,
     catch_up_projection_interval_with_turns_and_vertical,
     catch_up_projection_interval_with_vertical,
     level_at_time_fl,
@@ -147,6 +148,20 @@ class TestVerticalOverlapResolution:
         assert resolution == pytest.approx(0.1, abs=1e-14)
         assert vertical_band_gap_fl(*args, resolution, 10) == 10.0
         assert vertical_band_gap_fl(*args, resolution - 3e-10, 10) == 0.0
+
+    def test_tolerated_grid_edge_at_level_off_does_not_prove_the_raw_gap(self) -> None:
+        target = 110.0 - 5e-10
+        # The grid treats the selected level as FL110. A further climb to
+        # the exact boundary is impossible once B levels off.
+        end_s = (target - 100.0) * 6
+        rounded = time_to_vertical_overlap_resolution(100.0, 100.0, 100.0, target, 1000.0, 10.0, 10)
+        assert rounded == pytest.approx(end_s, abs=1e-12)
+        assert vertical_band_gap_fl(100.0, 100.0, 100.0, target, 1000.0, rounded, 10) == 10.0
+        assert vertical_band_gap_fl(100.0, 100.0, 100.0, target, 1000.0, rounded, 0) < 10.0
+        levels = VerticalSeparation(
+            a_current_fl=100, a_selected_fl=100, b_current_fl=100, b_selected_fl=target, minimum_vertical_rate_fpm=1000
+        )
+        assert levels.resolution_time_s is None
 
     def test_rounded_boundary_event_timing_counts_coincident_crossings(self) -> None:
         resolution_s = time_to_vertical_overlap_resolution(

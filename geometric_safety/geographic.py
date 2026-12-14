@@ -5,25 +5,36 @@ import math
 import numpy as np
 
 from geometric_safety.combined import CombinedHeadingAssuranceResult, certify_heading_separation_with_vertical
-from geometric_safety.heading import HeadingAssuranceResult, HeadingMotion, certify_heading_separation
+from geometric_safety.heading import (
+    HeadingAssuranceResult,
+    HeadingMotion,
+    _finite_float,
+    _Scalar,
+    certify_heading_separation,
+)
 from geometric_safety.util import latlon_to_local_xy
 from geometric_safety.vertical import DEFAULT_VERTICAL_ROUNDING_FL, DEFAULT_VERTICAL_SEPARATION_FL
 
 
-def _relative_position_from_latlon(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> tuple[float, float]:
+def _relative_position_from_latlon(
+    a_lat: _Scalar, a_lon: _Scalar, b_lat: _Scalar, b_lon: _Scalar
+) -> tuple[float, float]:
     """Return A minus B, in metres east/north with A as the local origin."""
+    a_lat, b_lat = _finite_float("a_lat", a_lat), _finite_float("b_lat", b_lat)
+    a_lon, b_lon = _finite_float("a_lon", a_lon), _finite_float("b_lon", b_lon)
     for name, latitude in (("a_lat", a_lat), ("b_lat", b_lat)):
-        if not math.isfinite(latitude) or not -90.0 < latitude < 90.0:
+        if not -90.0 < latitude < 90.0:
             raise ValueError(f"{name} must be finite and strictly between -90 and 90 degrees")
     for name, longitude in (("a_lon", a_lon), ("b_lon", b_lon)):
-        if not math.isfinite(longitude) or not -180.0 <= longitude <= 180.0:
+        if not -180.0 <= longitude <= 180.0:
             raise ValueError(f"{name} must be finite and between -180 and 180 degrees")
 
-    a_lon, b_lon = float(a_lon), float(b_lon)
-    if abs(b_lon - a_lon) == 180.0:
+    # Subtraction alone can round a unique shorter arc onto the half-turn.
+    difference = b_lon - a_lon
+    if abs(difference) == 180.0 and math.fsum((b_lon, -a_lon, -difference)) == 0.0:
         raise ValueError("positions 180 degrees apart in longitude have no unique local longitude difference")
 
-    b_from_a = latlon_to_local_xy(lat=float(b_lat), lon=b_lon, ref_lat=float(a_lat), ref_lon=a_lon)
+    b_from_a = latlon_to_local_xy(lat=b_lat, lon=b_lon, ref_lat=a_lat, ref_lon=a_lon)
     return -float(b_from_a[0]), -float(b_from_a[1])
 
 
@@ -31,10 +42,10 @@ def certify_heading_separation_from_latlon(
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    a_lat: float,
-    a_lon: float,
-    b_lat: float,
-    b_lon: float,
+    a_lat: _Scalar,
+    a_lon: _Scalar,
+    b_lat: _Scalar,
+    b_lon: _Scalar,
     separation_threshold_m: float,
     horizon_s: float,
     relative_position_error_m: float = 0.0,
@@ -74,10 +85,10 @@ def certify_heading_separation_with_vertical_from_latlon(
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    a_lat: float,
-    a_lon: float,
-    b_lat: float,
-    b_lon: float,
+    a_lat: _Scalar,
+    a_lon: _Scalar,
+    b_lat: _Scalar,
+    b_lon: _Scalar,
     a_current_fl: float,
     a_selected_fl: float,
     b_current_fl: float,

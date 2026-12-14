@@ -9,6 +9,7 @@ import pytest
 
 from geometric_safety import (
     HeadingMotion,
+    HeadingPair,
     certify_heading_separation,
     certify_heading_separation_from_latlon,
     certify_heading_separation_with_vertical,
@@ -282,6 +283,18 @@ def test_invalid_coordinates_raise_even_with_separated_altitude_bands(
             certify_heading_separation_from_latlon(a, b, **coordinates, **_lateral())
 
 
+@pytest.mark.parametrize("direction", [-1.0, 1.0])
+def test_longitude_difference_can_round_to_a_half_turn_on_either_side(direction: float) -> None:
+    a_lon = direction * 1e-14
+    assert 180.0 - a_lon == 180.0
+    pair = HeadingPair.from_latlon(
+        _straight(0.0), _straight(0.0), a_lat=88.0, a_lon=a_lon, b_lat=88.0, b_lon=180.0, separation_threshold_m=1000.0
+    )
+    east, north = pair.relative_position_m
+    assert east == pytest.approx(-direction * math.pi * EARTH_RADIUS_IN_METERS * math.cos(math.radians(88.0)))
+    assert north == 0.0
+
+
 @pytest.mark.parametrize(("a_lon", "b_lon"), [(0.0, -180.0), (0.0, 180.0), (np.int8(-90), np.int8(90))])
 @pytest.mark.parametrize("combined", [False, True])
 def test_half_world_longitude_differences_are_rejected(a_lon: float, b_lon: float, combined: bool) -> None:
@@ -296,6 +309,25 @@ def test_half_world_longitude_differences_are_rejected(a_lon: float, b_lon: floa
     else:
         with pytest.raises(ValueError, match="180 degrees apart"):
             certify_heading_separation_from_latlon(_straight(270.0), _straight(90.0), **coordinates, **_lateral())
+
+
+@pytest.mark.skipif(np.finfo(np.longdouble).nmant == 52, reason="longdouble has binary64 precision")
+def test_lossy_longitude_conversion_cannot_choose_the_wrong_arc() -> None:
+    delta = np.longdouble(2) ** -50
+    a_lon = np.longdouble(-0.125) + delta
+    b_lon = np.longdouble(179.875) + 2 * delta
+    assert b_lon - a_lon > 180
+    assert float(b_lon) - float(a_lon) == 180
+    with pytest.raises(ValueError, match="b_lon"):
+        HeadingPair.from_latlon(
+            _straight(0.0),
+            _straight(0.0),
+            a_lat=88.0,
+            a_lon=a_lon,
+            b_lat=88.0,
+            b_lon=b_lon,
+            separation_threshold_m=1000.0,
+        )
 
 
 @pytest.mark.parametrize("combined", [False, True])
