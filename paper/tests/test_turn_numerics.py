@@ -2,15 +2,40 @@
 
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 
 import mpmath as mp
 import numpy as np
 import pytest
 
 from geometric_safety import relevant_aircraft as ra
+from paper.benchmark_contracts import digest, object_json, object_value
 from paper.numerical_validation import StudySolver, TurnCase, boundary_thresholds
 from paper.run_turn_numerics import cases, traced_solver
 from paper.turn_numerical_reference import basis, certificate, distance
+
+
+def test_scalar_audit_records_the_trace_sources(tmp_path: Path) -> None:
+    output = tmp_path / "scalar"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "paper.run_turn_numerics",
+            "--calibration",
+            "3",
+            "--validation",
+            "3",
+            "--output-dir",
+            str(output),
+        ],
+        check=True,
+    )
+    report = object_json((output / "summary.json").read_text())
+    sources = object_value(report["source_sha256"])
+    for name in ("instrumentation.py", "numerical_validation.py"):
+        assert sources[name] == digest(Path(__file__).parents[1] / name)
 
 
 def test_distance_handles_points_segments_and_interior() -> None:

@@ -12,7 +12,6 @@ import ast
 from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
-import hashlib
 import inspect
 import itertools
 import json
@@ -35,6 +34,7 @@ from paper.benchmark_contracts import (
     Json,
     WorkerHeader,
     boolean,
+    digest,
     finite_number,
     integer,
     list_value,
@@ -50,6 +50,7 @@ from paper.benchmark_contracts import (
 from paper.benchmark_library_versions import Case, Worker, start_worker
 from paper.isolated_worker import run_isolated, worker_command
 from paper.numerical_validation import (
+    TRACE_HELPER_SOURCE,
     FloatArray,
     MPFloat,
     ProductionSolver,
@@ -489,7 +490,7 @@ def benchmark(inputs: Path, baseline: Path | None = None) -> BenchmarkResult:
         raise ValueError("Baseline must be a directory containing a complete geometric_safety package")
     package = Path(ra.__file__).resolve().parent
     source_hashes = module_hashes(package)
-    inputs_hash = hashlib.sha256(inputs.read_bytes()).hexdigest()
+    inputs_hash = digest(inputs)
     with TemporaryDirectory(prefix="directional-candidate-") as directory:
         output = Path(directory) / "benchmark.json"
         arguments = ["--benchmark-worker", "--inputs", str(inputs.resolve()), "--output", str(output)]
@@ -507,7 +508,7 @@ def benchmark(inputs: Path, baseline: Path | None = None) -> BenchmarkResult:
         result = _parse_benchmark_result(object_json(output.read_text()))
     if result["source_sha256"] != source_hashes or source_hashes != module_hashes(package):
         raise RuntimeError("Directional candidate package changed during measurement")
-    if result["inputs_sha256"] != inputs_hash or inputs_hash != hashlib.sha256(inputs.read_bytes()).hexdigest():
+    if result["inputs_sha256"] != inputs_hash or inputs_hash != digest(inputs):
         raise RuntimeError("Directional benchmark inputs changed during measurement")
     return result
 
@@ -632,7 +633,7 @@ def _benchmark_current_process(inputs: Path, baseline: Path | None = None) -> Be
             }
             for suite in sorted({r["suite"] for r in results})
         },
-        "inputs_sha256": hashlib.sha256(inputs.read_bytes()).hexdigest(),
+        "inputs_sha256": digest(inputs),
         "source_sha256": module_hashes(Path(ra.__file__).parent),
     }
 
@@ -669,11 +670,10 @@ def main() -> None:
         return
     output: dict[str, str | dict[str, str] | NumericalResult | BenchmarkResult] = {
         "source_sha256": module_hashes(Path(ra.__file__).parent),
-        "validation_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "instrumentation_source_sha256": hashlib.sha256(
-            Path(__file__).with_name("numerical_validation.py").read_bytes()
-        ).hexdigest(),
-        "reference_source_sha256": hashlib.sha256(Path(inspect.getfile(certificate)).read_bytes()).hexdigest(),
+        "validation_source_sha256": digest(Path(__file__)),
+        "instrumentation_source_sha256": digest(Path(__file__).with_name("numerical_validation.py")),
+        "trace_helper_sha256": digest(TRACE_HELPER_SOURCE),
+        "reference_source_sha256": digest(Path(inspect.getfile(certificate))),
     }
     for split, n, seed in (("calibration", 128, 2026092030), ("validation", 512, 2026092031)):
         split_result = _numerical_checks_current_process(n, seed)

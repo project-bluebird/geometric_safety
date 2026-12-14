@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import inspect
 import math
+from pathlib import Path
 from types import FunctionType
 from typing import Protocol, TypedDict, Unpack, cast
 
@@ -16,7 +17,10 @@ from mpmath.ctx_mp_python import _mpf
 import numpy as np
 from numpy.typing import NDArray
 
-from paper.instrumentation import python_function as python_function
+from paper.instrumentation import python_function
+
+# The solver trace depends on the dispatcher adapter as well as this module.
+TRACE_HELPER_SOURCE = Path(inspect.getfile(python_function))
 
 # Each mpmath context builds its own mpf class from this common real-number type.
 type MPFloat = _mpf

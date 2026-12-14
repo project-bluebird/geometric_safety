@@ -14,7 +14,6 @@ import ast
 from collections.abc import Iterator
 import csv
 import gzip
-import hashlib
 import inspect
 import json
 import math
@@ -29,8 +28,10 @@ import numba
 import numpy as np
 
 from geometric_safety import relevant_aircraft as ra
+from paper.benchmark_contracts import digest
 from paper.isolated_worker import run_isolated
 from paper.numerical_validation import (
+    TRACE_HELPER_SOURCE,
     MPFloat,
     ProductionSolver,
     ReferenceCertificate,
@@ -427,6 +428,7 @@ def main() -> None:
         Path(__file__),
         Path(inspect.getfile(certificate)),
         Path(__file__).with_name("numerical_validation.py"),
+        TRACE_HELPER_SOURCE,
         *sorted(Path(ra.__file__).parent.glob("*.py")),
     ]
     report = {
@@ -448,7 +450,7 @@ def main() -> None:
             "numba": numba.__version__,
             "mpmath": mp.__version__,
         },
-        "source_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
+        "source_sha256": {p.name: digest(p) for p in sources},
         "elapsed_s": time.monotonic() - start,
     }
     report["validation_passed"] = (
@@ -456,9 +458,7 @@ def main() -> None:
         and validation["candidates"][str(selected)]["accepted_negative_reference_comparisons"] == 0
         and max(calibration["precision_change_max_m"], validation["precision_change_max_m"]) < 1e-30
     )
-    report["artifact_sha256"] = {
-        p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in args.output_dir.iterdir() if p.is_file()
-    }
+    report["artifact_sha256"] = {p.name: digest(p) for p in args.output_dir.iterdir() if p.is_file()}
     (args.output_dir / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: report[k] for k in ("selected_guard_m", "validation_passed", "elapsed_s")}), flush=True)
     if not report["validation_passed"]:
