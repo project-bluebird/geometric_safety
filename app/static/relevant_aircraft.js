@@ -622,10 +622,13 @@
       unsupported: "Unsupported",
     };
     text("statusBadge", labels[c.status]);
+    const duration = c.horizon_s > 0 && c.horizon_s % 60 === 0
+      ? `${c.horizon_s / 60} min`
+      : `${c.horizon_s} s`;
     text(
       "resultTitle",
       c.status === "certified_safe"
-        ? `Separation confirmed for ${fmt(c.horizon_s / 60)} min`
+        ? `Separation confirmed for ${duration}`
         : c.status === "unresolved"
           ? "Separation could not be confirmed"
           : "Motion outside the model",
@@ -685,9 +688,9 @@
     let diagnostic = "Vertical separation alone is sufficient.";
     if (lateral) {
       if (lateral.diagnostic_kind === "straight_minimum")
-        diagnostic = `At constant speeds, the minimum distance is ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}.`;
+        diagnostic = `The minimum distance to the constant-speed enclosure is ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}.`;
       else if (lateral.diagnostic_kind === "sampled_minimum")
-        diagnostic = `At constant speeds, the smallest sampled distance is ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}. The aircraft may come closer between samples.`;
+        diagnostic = `The solver's smallest sampled distance to the enclosure was ${nm(lateral.base_min_distance_m)} at ${seconds(lateral.base_closest_time_s)}. The plot samples additional times and may show a smaller distance.`;
       else if (lateral.diagnostic_kind === "interval_bound")
         diagnostic = `At constant speeds, the lower bound is ${nm(lateral.base_min_distance_m)} from ${seconds(lateral.base_bound_interval_s[0])} to ${seconds(lateral.base_bound_interval_s[1])}.`;
       else diagnostic = "No lateral distance diagnostic is available.";
@@ -702,22 +705,22 @@
       );
     }
     $("profileLegend").hidden = profileBound === null;
+    $("enclosureLegend").hidden = lateral === null;
     text(
       "enclosureLegend",
       profileBound === null ? "Minimum + allowance" : "Minimum + allowance (comparison)",
     );
-    text(
-      "distanceCaption",
-      profileBound === null
-        ? "The curve shows the minimum distance at each plotted time for constant speeds. The check also covers the time between samples and includes the displayed allowance."
-        : `The green line gives a lower bound for varying speeds over the whole lateral check, including the specified errors. It clears the required separation by at least ${detail.profile_refinement_margin_m} m. The blue curve can cross the orange line when the first check is inconclusive.`,
-    );
-    $("distanceCanvas").setAttribute(
-      "aria-label",
-      profileBound === null
-        ? "Distance for constant speeds and required separation including the allowance"
-        : "Lower bound for varying speeds and required separation, with the constant-speed calculation for comparison",
-    );
+    let caption = "The lateral check covers the time between samples and includes the displayed allowance.";
+    let distanceLabel = "Distance to the constant-speed enclosure and required separation including the allowance";
+    if (lateral === null) {
+      caption = "The altitude bands remain separated. The horizontal distances are shown for reference.";
+      distanceLabel = "Distance to the constant-speed enclosure while the aircraft are vertically separated";
+    } else if (profileBound !== null) {
+      caption = `The green line gives a lower bound for varying speeds over the whole lateral check, including the specified errors. It clears the required separation by at least ${detail.profile_refinement_margin_m} m. The blue curve can cross the orange line when the first check is inconclusive.`;
+      distanceLabel = "Lower bound for varying speeds and required separation, with the constant-speed enclosure for comparison";
+    }
+    text("distanceCaption", caption);
+    $("distanceCanvas").setAttribute("aria-label", distanceLabel);
     $("geometryNotice").hidden = !detail.geometry_note;
     text("geometryNotice", detail.geometry_note || "");
     for (const id of ["spatialCard", "distanceCard", "hullCard"])
@@ -1196,14 +1199,13 @@
     line(plot, [[0, 0], closest], colour.base, [4, 4], 1);
     dot(plot, [0, 0], "#354958", "0", 2.5);
     dot(plot, closest, colour.base);
-    text(
-      "hullCaption",
-      required
-        ? (c.lateral?.profile_min_distance_lower_bound_m ?? null) !== null
-          ? `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The outer circle (${nm(effectiveThreshold)}) shows the first check for comparison. The check for varying speeds uses the dotted circle and a separate numerical margin.`
-          : `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The dotted circle shows the required separation. The outer circle (${nm(effectiveThreshold)}) includes the allowance.`
-        : `The closest point for constant speeds is ${nm(frame.base_distance_m)} from the origin. The altitude bands are separated, so the grey circle shows the lateral requirement for reference only.`,
-    );
+    let circles = "The altitude bands are separated, so the grey circle shows the lateral requirement for reference only.";
+    if (required) {
+      circles = (c.lateral?.profile_min_distance_lower_bound_m ?? null) !== null
+        ? `The outer circle (${nm(effectiveThreshold)}) shows the first check for comparison. The check for varying speeds uses the dotted circle and a separate numerical margin.`
+        : `The dotted circle shows the required separation. The outer circle (${nm(effectiveThreshold)}) includes the allowance.`;
+    }
+    text("hullCaption", `The closest point of the enclosure is ${nm(frame.base_distance_m)} from the origin. ${circles}`);
   }
 
   /** @param {number} count @returns {void} */

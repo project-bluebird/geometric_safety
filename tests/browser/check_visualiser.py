@@ -15,7 +15,7 @@ import pytest
 from app.visualisation import DetailPayload, GridPayload, VisualParams
 from geometric_safety.heading import PROFILE_REFINEMENT_MARGIN_M
 from geometric_safety.util import NMI_TO_M
-from scripts.demo_utils import local_xy_to_latlon
+from scripts.scenarios import local_xy_to_latlon
 
 ROOT = Path(__file__).resolve().parents[2]
 DETAIL = TypeAdapter(DetailPayload)
@@ -193,6 +193,66 @@ def test_presets_unsupported_motion_and_real_server_validation(page: Page) -> No
     expect(page.locator("#resultReason")).to_contain_text("maximum speed must be at least minimum speed")
 
 
+def _submit_fields(page: Page, fields: dict[str, float]) -> DetailPayload:
+    # Submit a real encounter through the form; no response or decision is substituted.
+    with page.expect_response(lambda response: response.url.endswith("/api/time_sweep")) as pending:
+        page.evaluate(
+            """fields => {
+                for (const [id, value] of Object.entries(fields)) {
+                    const input = document.getElementById(id);
+                    input.value = String(value);
+                    input.dispatchEvent(new Event('input', {bubbles: true}));
+                }
+                document.getElementById('inputs').requestSubmit();
+            }""",
+            fields,
+        )
+    response = pending.value
+    assert response.ok, response.text()
+    detail = DETAIL.validate_python(response.json())
+    expect(page.locator("#resultCard")).to_have_attribute("data-status", detail.certificate.status)
+    return detail
+
+
+def test_confirmation_does_not_round_up_the_horizon(page: Page) -> None:
+    _preset(page, "lateral_only")
+    # At a closing speed of 730 kt the gap first falls below 5 NM between 58 and 60 s.
+    _, longitude = local_xy_to_latlon(17 * NMI_TO_M, 0, 51, -1)
+    short = _submit_fields(page, {"b_lon": longitude, "horizon_s": 58})
+    assert short.certificate.status == "certified_safe"
+    expect(page.locator("#resultTitle")).to_have_text("Separation confirmed for 58 s")
+    longer = _submit_fields(page, {"horizon_s": 60})
+    assert longer.certificate.status == "unresolved"
+
+
+def test_solver_samples_and_plotted_distances_are_distinguished(page: Page) -> None:
+    detail = _preset(page, "mutual_opening_turns")
+    lateral = detail.certificate.lateral
+    assert lateral is not None
+    assert lateral.diagnostic_kind == "sampled_minimum"
+    assert lateral.base_min_distance_m is not None
+    assert detail.geometry is not None
+    plotted = min(frame.base_distance_m for frame in detail.geometry.frames)
+    assert plotted < 5 * NMI_TO_M < lateral.base_min_distance_m
+    expect(page.locator("#diagnostic")).to_contain_text(
+        f"solver's smallest sampled distance to the enclosure was {lateral.base_min_distance_m / NMI_TO_M:.2f} NM"
+    )
+    expect(page.locator("#diagnostic")).to_contain_text("plot samples additional times")
+    expect(page.locator("#hullCaption")).to_contain_text("closest point of the enclosure")
+
+
+def test_vertical_only_plot_excludes_the_lateral_allowance(page: Page) -> None:
+    _preset(page, "vertical_clearance")
+    detail = _submit_fields(page, {"b_current_fl": 350, "b_selected_fl": 350})
+    assert detail.certificate.lateral is None
+    assert detail.geometry is not None
+    expect(page.locator("#enclosureLegend")).to_be_hidden()
+    expect(page.locator("#distanceCaption")).to_contain_text("shown for reference")
+    expect(page.locator("#distanceCanvas")).not_to_have_attribute("aria-label", re.compile(".*allowance.*"))
+    _preset(page, "lateral_only")
+    expect(page.locator("#enclosureLegend")).to_be_visible()
+
+
 def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, tmp_path: Path) -> None:
     _preset(page, "lateral_only")
     b_lat, b_lon = local_xy_to_latlon(6.0 * NMI_TO_M, 2.0 * NMI_TO_M, 51.0, -1.0)
@@ -214,22 +274,7 @@ def test_profile_certificate_displays_its_bound_and_base_reference(page: Page, t
         "horizon_s": 180.0,
         "separation_threshold_nm": 5.0,
     }
-    # Submit a real encounter through the form; no response or decision is substituted.
-    with page.expect_response(lambda response: response.url.endswith("/api/time_sweep")) as pending:
-        page.evaluate(
-            """fields => {
-                for (const [id, value] of Object.entries(fields)) {
-                    const input = document.getElementById(id);
-                    input.value = String(value);
-                    input.dispatchEvent(new Event('input', {bubbles: true}));
-                }
-                document.getElementById('inputs').requestSubmit();
-            }""",
-            fields,
-        )
-    response = pending.value
-    assert response.ok, response.text()
-    detail = DETAIL.validate_python(response.json())
+    detail = _submit_fields(page, fields)
     lateral = detail.certificate.lateral
     assert lateral is not None
     assert lateral.status == "certified_safe"

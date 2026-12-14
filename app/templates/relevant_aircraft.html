@@ -111,15 +111,15 @@
         </section>
         <section class="card plot-card" id="distanceCard">
           <h2>Lateral separation over time</h2>
-          <canvas id="distanceCanvas" role="img" aria-label="Distance for constant speeds and required separation including the allowance"></canvas>
-          <div class="legend"><span class="key base">Constant speeds</span><span class="key threshold" id="enclosureLegend">Minimum + allowance</span><span class="key safe" id="profileLegend" hidden>Lower bound for varying speeds</span><span class="key spacing">Required separation</span><span class="key inactive">Lateral check not required</span></div>
+          <canvas id="distanceCanvas" role="img" aria-label="Distance to the constant-speed enclosure and required separation"></canvas>
+          <div class="legend"><span class="key base">Constant-speed enclosure</span><span class="key threshold" id="enclosureLegend">Minimum + allowance</span><span class="key safe" id="profileLegend" hidden>Lower bound for varying speeds</span><span class="key spacing">Required separation</span><span class="key inactive">Lateral check not required</span></div>
           <p class="help" id="distanceCaption"></p>
         </section>
         <section class="card plot-card" id="hullCard">
           <h2>Relative geometry at selected time</h2>
           <canvas id="hullCanvas" role="img" aria-label="Possible relative positions at constant speeds and the required separation"></canvas>
           <p class="help" id="hullCaption"></p>
-          <p class="help">Axes stay fixed across the displayed time window.</p>
+          <p class="help">The shaded region encloses the possible relative positions at constant speeds. Its nearest point may be unreachable if the calculation enlarges the region for numerical reasons.</p>
         </section>
         <section class="card plot-card" id="verticalCard">
           <h2>Remaining altitude bands</h2>
@@ -144,7 +144,7 @@
       <details class="card assumptions"><summary>Motion assumptions and limits</summary>
         <p>Each aircraft follows its target heading after the turn. The model excludes response delays and subsequent route turns. The speed limits and the bounds on heading and relative velocity apply throughout the lateral check. The position error applies at the start.</p>
         <p>With vertical separation enabled, each aircraft moves towards its selected level from the start and levels off without overshooting. The model assumes exact flight levels. The plot shows unrounded bands. The check also accounts for the chosen rounding grid.</p>
-        <p>The shaded region in the relative view contains the possible positions of A relative to B if each aircraft holds a constant speed within its limits. The first check adds an allowance for speed changes and other errors. A second check can account for varying speeds directly. The numerical margins are based on empirical tests.</p>
+        <p>The first check adds an allowance for speed changes and other errors. A second check can account for varying speeds directly. The numerical margins are based on empirical tests.</p>
       </details>
     </div>
   </div>
