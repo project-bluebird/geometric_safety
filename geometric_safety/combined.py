@@ -1,4 +1,4 @@
-"""Combined lateral and vertical safety checks."""
+"""Check aircraft separation using lateral motion and changes of level."""
 
 from dataclasses import dataclass
 import math
@@ -37,18 +37,26 @@ from geometric_safety.vertical import (
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CombinedHeadingAssuranceResult(_HeadingDecision):
-    """Combined acceptance over the requested horizon and its supporting checks.
+    """Decision for the requested horizon and the checks supporting it.
 
-    vertical_resolution_time_s is a time from which the declared altitude bands
-    stay separated, or None when no usable resolution time was established.
-    It can exceed the requested horizon. lateral_horizon_s is the interval end
-    passed to the heading solver, capped at the requested horizon.
-
-    lateral_result contains the heading solver's result over that interval.
-    It is None only when vertical separation suffices from time zero, in which
-    case lateral_horizon_s is zero. Its diagnostics and inflation describe only
-    the lateral interval, not the entire combined encounter. unresolved does
-    not establish a conflict; unsupported comes from a required lateral check.
+    Attributes
+    ----------
+    status : {'certified_safe', 'unresolved', 'unsupported'}
+        'certified_safe' confirms separation throughout the requested horizon.
+        'unresolved' means that the aircraft may lose separation or that the
+        bound was inconclusive. 'unsupported' means the required lateral check
+        falls outside the motion model.
+    reason : str
+        Description of the result. Use ``status`` for decisions in code.
+    vertical_resolution_time_s : float or None
+        Time after which the altitude bands remain separated, in seconds.
+        It may exceed the horizon. None means the lateral check must cover
+        the full horizon.
+    lateral_horizon_s : float
+        End of the required lateral check in seconds from the initial state.
+    lateral_result : HeadingAssuranceResult or None
+        Diagnostics for the lateral interval. None only when the verified
+        vertical resolution time is zero.
     """
 
     vertical_resolution_time_s: float | None
@@ -73,34 +81,58 @@ def certify_heading_separation_with_vertical(
     relative_position_error_m: float = 0.0,
     relative_velocity_error_mps: float = 0.0,
 ) -> CombinedHeadingAssuranceResult:
-    """Certify lateral or vertical separation throughout [0, horizon_s].
+    """Check lateral or vertical separation throughout the horizon.
 
-    Each aircraft progresses monotonically from its current flight level to
-    its selected level at no less than minimum_vertical_rate_fpm, with no
-    overshoot, then stays there. Rates may differ and vary above that shared
-    minimum. The lower bound applies immediately until the selected level is
-    reached; a response delay or ramp below it is outside this contract. A zero
-    minimum supplies no progress guarantee, but separated initial bands still
-    suffice. Flight levels are exact inputs to this model, without an altitude
-    error allowance. Lateral speed bounds must include climb/descent changes.
+    Parameters
+    ----------
+    relative_position_m : tuple of float
+        Initial position of A minus B in metres, east first and north second.
+    a, b : HeadingMotion
+        Motions of aircraft A and B from the same initial time.
+    a_current_fl, a_selected_fl, b_current_fl, b_selected_fl : float
+        Current and selected flight levels of each aircraft (one FL is 100 ft).
+    minimum_vertical_rate_fpm : float
+        Minimum climb or descent magnitude in ft/min, shared by both aircraft.
+        A value of zero allows either aircraft to remain at its current level.
+    separation_threshold_m : float
+        Required horizontal separation in metres.
+    horizon_s : float
+        Time in seconds from the common start, including both endpoints.
+    required_vertical_gap_fl : float, optional
+        Required gap between the remaining altitude bands in flight levels.
+        Zero permits coincident levels.
+    vertical_rounding_fl : int, optional
+        Flight-level grid for conservative rounding. Zero disables rounding.
+    relative_position_error_m : float, optional
+        Upper bound on the magnitude of the initial relative-position error, in metres.
+    relative_velocity_error_mps : float, optional
+        Upper bound on the magnitude of any additional relative-velocity error
+        throughout the check, in m/s. Common additive drift cancels.
 
-    Remaining altitude bands enclose all faster progress and shrink over time.
-    The vertical calculation proposes a time at which they become separated.
-    Exact verification of the unrounded gap can move this time later. The
-    heading solver checks up to the verified time, capped at the requested
-    horizon. If no usable vertical time is found, it checks the whole
-    horizon. Already separated bands suffice without a lateral check, even
-    when the declared horizontal law is unsupported by the heading solver.
+    Returns
+    -------
+    CombinedHeadingAssuranceResult
+        Decision, vertical resolution time and any required lateral check.
+        Exclude the pair only when ``result.status == "certified_safe"``.
 
-    Positions use the same A-minus-B Cartesian east/north frame as
-    certify_heading_separation. Invalid finite/nonnegative inputs raise
-    ValueError even when vertical separation alone would suffice. Negative
-    minimum rates are rejected; direction follows current and selected levels.
-    vertical_rounding_fl is a nonnegative integer; zero disables rounding.
-    The grid tolerance cannot reduce the requested vertical gap. Required
-    lateral checks retain the heading solver's numerical limitations.
-    Speed-profile refinement uses the shortened lateral horizon and the same
-    declared error allowances.
+    Raises
+    ------
+    ValueError
+        If any numeric input is invalid, even when vertical separation
+        alone suffices.
+
+    Notes
+    -----
+    Each aircraft must move towards its selected level immediately at or
+    above the minimum rate, without overshoot, then maintain that level.
+    The levels are treated as exact. The horizontal speed bounds must include
+    any changes during the climb or descent.
+
+    The remaining altitude bands shrink as the aircraft progress. The solver
+    verifies the unrounded gap before shortening the lateral check. If
+    the bands are separated from the start, even an unsupported lateral
+    motion needs no further check. Otherwise the lateral check covers the
+    time to vertical resolution or the full horizon, whichever is shorter.
     """
     horizon = _finite_float("horizon_s", horizon_s, nonnegative=True)
     position, threshold, position_error, velocity_error = _validated_heading_inputs(
@@ -240,20 +272,18 @@ def catch_up_projection_interval_with_vertical(
     required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
     vertical_rounding_fl: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> tuple[bool, float, float, float]:
-    """
-    Evaluate straight-line lateral safety with an independent vertical overlap check.
+    """Check separation during straight flight and changes of level.
 
-    The vertical model estimates the first time at which the remaining cleared-to-selected
-    level bands are separated by `required_vertical_gap_fl`. The lateral solver is then
-    only required to certify the interval before that vertical resolution time. If the
-    bands are already resolved, the function returns safe with lateral diagnostics at
-    `t=0`. If the bands never resolve, lateral safety is checked over the full projection
-    horizon and `vertical_resolution_time_s` is `VERTICAL_OVERLAP_NEVER_RESOLVES_S`.
+    The lateral check runs until the remaining altitude bands are at least
+    `required_vertical_gap_fl` apart or the horizon ends. If the bands are
+    already separated, the result includes lateral diagnostics at `t=0`.
+    If they never separate, the check covers the full horizon and
+    `vertical_resolution_time_s` is `VERTICAL_OVERLAP_NEVER_RESOLVES_S`.
 
     Parameters
     ----------
     a_lat, a_lon : float
-        Aircraft A current position.
+        Aircraft A latitude and longitude in degrees.
     a_heading : float
         Aircraft A heading in degrees.
     a_speed_kt : float
@@ -263,7 +293,7 @@ def catch_up_projection_interval_with_vertical(
     a_selected_fl : float
         Aircraft A selected flight level.
     b_lat, b_lon : float
-        Aircraft B current position.
+        Aircraft B latitude and longitude in degrees.
     b_heading : float
         Aircraft B heading in degrees.
     b_speed_kt : float
@@ -290,14 +320,23 @@ def catch_up_projection_interval_with_vertical(
 
     Returns
     -------
-    tuple[bool, float, float, float]
-        `(is_safe, lateral_min_distance_m, lateral_closest_time_s,
-        vertical_resolution_time_s)`.
+    is_safe : bool
+        Whether the checks cover the requested horizon.
+    lateral_min_distance_m : float
+        Distance diagnostic for the shortened lateral horizon, in metres.
+        If the bands are already resolved, this is the initial distance.
+    lateral_closest_time_s : float
+        Time associated with the diagnostic in seconds, or NaN if unavailable.
+        A loss of separation can occur before this time.
+    vertical_resolution_time_s : float
+        Estimated time until the bands resolve. The sentinel
+        ``VERTICAL_OVERLAP_NEVER_RESOLVES_S`` means they never resolve.
 
-        `vertical_resolution_time_s` estimates the first time at which the vertical bands are
-        resolved, or `VERTICAL_OVERLAP_NEVER_RESOLVES_S` if they never resolve. If the
-        vertical bands are already resolved, the lateral distance/time pair describes
-        the current geometry at `t=0`.
+    Raises
+    ------
+    ValueError
+        If a vertical input is non-finite or a rounding index exceeds the
+        supported numerical range.
 
     Notes
     -----
@@ -308,10 +347,10 @@ def catch_up_projection_interval_with_vertical(
     `certify_heading_separation_with_vertical` for exact verification of that gap
     before shortening the horizon.
 
-    Pass a conservative low vertical rate that both aircraft meet or exceed while
-    progressing immediately towards their selected levels, without overshoot, and
-    remaining there on arrival. Lateral speed bounds must hold during climb/descent;
-    altitude-driven lateral speed changes are not modelled by this wrapper.
+    Both aircraft must maintain at least the specified vertical rate from
+    the start of the manoeuvre until they reach their selected levels. Each
+    must level off without overshooting. The lateral speed limits must cover
+    any changes in speed during the climb or descent.
     """
     if not _lateral_parameters_within_numerical_range(
         a_speed_kt, b_speed_kt, speed_diff_kt, projection_time_s, separation_threshold_m
@@ -384,17 +423,16 @@ def catch_up_projection_interval_with_turns_and_vertical(
     use_interval_local_lipschitz: bool = TURN_USE_INTERVAL_LOCAL_LIPSCHITZ_DEFAULT,
     turn_speed_schedule_uncertainty_kt: float = TURN_SPEED_SCHEDULE_UNCERTAINTY_KT_DEFAULT,
 ) -> tuple[bool, float, float, float]:
-    """
-    Evaluate turn-aware lateral safety with an independent vertical overlap check.
+    """Check separation during fixed-rate turns and changes of level.
 
-    The same vertical shortcut is used as in
-    `catch_up_projection_interval_with_vertical`, but the lateral interval before
-    vertical resolution is certified with the turn-aware lateral solver.
+    As in `catch_up_projection_interval_with_vertical`, the lateral check
+    runs until the remaining altitude bands are separated or the horizon
+    ends. Either aircraft may turn during this interval.
 
     Parameters
     ----------
     a_lat, a_lon : float
-        Aircraft A current position.
+        Aircraft A latitude and longitude in degrees.
     a_heading0_deg : float
         Aircraft A current heading (start of turn, or straight heading).
     a_target_heading_deg : float
@@ -402,13 +440,13 @@ def catch_up_projection_interval_with_turns_and_vertical(
     a_speed_kt : float
         Aircraft A nominal speed in knots.
     a_turn_rate_deg_sec : float
-        Aircraft A rate of turn in deg/s; 0.0 if straight.
+        Aircraft A turn rate in degrees per second. Use zero for straight flight.
     a_current_fl : float
         Aircraft A current flight level.
     a_selected_fl : float
         Aircraft A selected flight level.
     b_lat, b_lon : float
-        Aircraft B current position.
+        Aircraft B latitude and longitude in degrees.
     b_heading0_deg : float
         Aircraft B current heading.
     b_target_heading_deg : float
@@ -416,7 +454,7 @@ def catch_up_projection_interval_with_turns_and_vertical(
     b_speed_kt : float
         Aircraft B nominal speed in knots.
     b_turn_rate_deg_sec : float
-        Aircraft B rate of turn in deg/s; 0.0 if straight.
+        Aircraft B turn rate in degrees per second. Use zero for straight flight.
     b_current_fl : float
         Aircraft B current flight level.
     b_selected_fl : float
@@ -445,14 +483,26 @@ def catch_up_projection_interval_with_turns_and_vertical(
 
     Returns
     -------
-    tuple[bool, float, float, float]
-        `(is_safe, lateral_min_distance_m, lateral_closest_time_s,
-        vertical_resolution_time_s)`.
+    is_safe : bool
+        Whether the checks cover the requested horizon.
+    lateral_min_distance_m : float
+        Distance diagnostic for the shortened lateral horizon, in metres.
+        If the bands are already resolved, this is the initial distance.
+    lateral_closest_time_s : float
+        Diagnostic time in seconds, or NaN if unavailable. At the subdivision
+        limit this can be an interval midpoint with no corresponding closest
+        approach.
+    vertical_resolution_time_s : float
+        Estimated time until the bands resolve. The sentinel
+        ``VERTICAL_OVERLAP_NEVER_RESOLVES_S`` means they never resolve.
 
-        `vertical_resolution_time_s` estimates the first time at which the vertical bands are
-        resolved, or `VERTICAL_OVERLAP_NEVER_RESOLVES_S` if they never resolve. The
-        lateral distance/time pair is reported from the shortened turn-aware lateral
-        horizon, or from `t=0` when the vertical bands are already resolved.
+    Raises
+    ------
+    ValueError
+        If a heading, rate or vertical input is non-finite, the speed
+        allowance during a turn is invalid or a rounding index overflows.
+        A changed heading with zero turn rate also raises when the
+        lateral check is needed.
 
     Notes
     -----

@@ -1,4 +1,4 @@
-"""Use vertical shortening only when a minimum progress rate is established."""
+"""Compare the lateral separation required with and without a minimum rate of climb."""
 
 from geometric_safety import (
     CombinedHeadingAssuranceResult,
@@ -21,7 +21,7 @@ REQUIRED_VERTICAL_GAP_FL = 10.0
 def assess_encounter(
     minimum_vertical_rate_fpm: float | None,
 ) -> CombinedHeadingAssuranceResult | HeadingAssuranceResult:
-    """Use None when the caller cannot guarantee immediate vertical progress."""
+    """Use None to assess lateral separation alone over the full lookahead period."""
     a = HeadingMotion.from_knots(heading0_deg=270.0, speed_min_kt=SPEED_MIN_KT, speed_max_kt=SPEED_MAX_KT)
     b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=SPEED_MIN_KT, speed_max_kt=SPEED_MAX_KT)
     if minimum_vertical_rate_fpm is None:

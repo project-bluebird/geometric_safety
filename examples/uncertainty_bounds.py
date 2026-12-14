@@ -1,17 +1,16 @@
-"""Translate per-aircraft error bounds into a relative separation query."""
+"""Combine individual position and velocity errors for a pair of aircraft."""
 
-from geometric_safety import HeadingAssuranceResult, HeadingMotion, certify_heading_separation
-from geometric_safety.util import KT_TO_MPS
+from geometric_safety import KT_TO_MPS, HeadingAssuranceResult, HeadingMotion, certify_heading_separation
 
 HORIZON_S = 120.0
-# Illustrative per-aircraft norm bounds for (A, B), assumed to hold rather than estimated here.
+# Each pair of values gives upper bounds on the error magnitudes for A and B.
 POSITION_ERROR_BOUNDS_M = {"bounded_errors": (80.0, 120.0), "wider_position_bounds": (400.0, 400.0)}
 VELOCITY_ERROR_BOUNDS_KT = (1.0, 1.0)
 RESIDUAL_VELOCITY_BOUND_MPS = sum(VELOCITY_ERROR_BOUNDS_KT) * KT_TO_MPS
 
 
 def run_example() -> dict[str, HeadingAssuranceResult]:
-    """Compare two declared position-error budgets for parallel aircraft."""
+    """Compare two bounds on the initial position error for parallel tracks."""
     a = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=190.0, speed_max_kt=210.0)
     b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=195.0, speed_max_kt=215.0)
     return {
@@ -30,7 +29,8 @@ def run_example() -> dict[str, HeadingAssuranceResult]:
 
 def main() -> None:
     for name, result in run_example().items():
-        print(f"{name}: {result.status}, inflation={result.inflation_m:.2f} m")
+        bound_m = sum(POSITION_ERROR_BOUNDS_M[name])
+        print(f"{bound_m:g} m initial error bound, {result.inflation_m:.2f} m total allowance, {result.status}")
 
 
 if __name__ == "__main__":

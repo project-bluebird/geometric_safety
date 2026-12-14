@@ -1,17 +1,10 @@
 # Motion models and numerical limits
 
-The [README](../README.md) provides runnable examples and migration guidance.
-This reference describes the motion assumptions behind the separation
-decision and the meaning of its diagnostics.
+The [worked examples](usage-guide.md) show how to assess a proposed heading instruction. This reference describes which trajectories the calculation covers, how it bounds the distance between the aircraft and how to interpret the result.
 
 ## Prescribed heading motion
 
-`HeadingMotion` describes a velocity direction that follows one immediate,
-fixed-rate shortest turn and then stays at the target heading. Initial and
-target headings are in degrees clockwise from north. Turn rate is a
-nonnegative magnitude in degrees per second. The shortest signed heading
-difference determines direction, with a left turn at an exact 180-degree tie.
-For straight flight, set equal initial and target headings and a zero turn rate.
+Each aircraft either maintains its heading or turns immediately at a constant rate and then maintains its target heading. `HeadingMotion` takes headings in degrees clockwise from north and the magnitude of the turn rate in degrees per second. The aircraft turns through the smaller angle. For a change of exactly 180° it turns left.
 
 The heading interface calculates with binary64 values (Python `float`).
 It accepts integers and real NumPy scalars that convert exactly. Boolean
@@ -22,21 +15,11 @@ rounding a target just below 180° to 180° can reverse a turn starting from
 north, and rounding down a required altitude gap can admit a smaller gap.
 Choose bounds that still cover the intended motion when expressed as floats.
 
-Each aircraft's horizontal speed can be any measurable profile between
-`speed_min_mps` and `speed_max_mps`. `HeadingMotion.from_knots` converts
-the two absolute speed limits to m/s using 1852/3600. With this constructor
-you can omit the target and rate for straight flight. The bounds must hold throughout the
-requested horizon, including climb/descent changes and the straight
-continuation. No acceleration law is required. The heading law is prescribed
-independently of speed, so a turn whose rate changes with speed does not
-satisfy this model.
+The horizontal speed of each aircraft may be any measurable function of time between `speed_min_mps` and `speed_max_mps`. These limits apply throughout the lookahead period, including any climb or descent. The calculation places no limit on acceleration. The turn rate is independent of speed.
 
-The interface supports `turn_direction="shortest"`,
-`heading_law="fixed_rate"` and `turn_delay_s=0.0`. Both constructors accept
-these fields. A lateral check returns `unsupported` for a directed turn,
-route turn, speed-dependent turn, positive response delay or a change of
-heading with zero turn rate. If the altitude bands already suffice, a
-combined check can pass without evaluating lateral motion.
+`HeadingMotion.from_knots` converts the lower and upper speed limits from knots to m/s using 1852/3600. For straight flight, this constructor allows the target heading and turn rate to be omitted. With `HeadingMotion` set the target equal to the initial heading and the turn rate to zero.
+
+Both constructors support `turn_direction="shortest"`, `heading_law="fixed_rate"` and `turn_delay_s=0.0`. A lateral check returns `unsupported` for an explicitly directed turn, a route turn, a speed-dependent turn, a positive response delay or a change of heading with zero turn rate. If the altitude bands are already sufficiently far apart, the combined check requires no lateral calculation.
 
 ## Coordinate frames
 
@@ -49,8 +32,9 @@ same starting time. `HeadingMotion` contains no position or frame origin, so
 it can be reused when checking an aircraft against different neighbours.
 
 Aircraft A is the local origin. The conversion uses `latlon_to_local_xy`,
-with the shorter signed longitude difference from A to B. If latitudes and
-that longitude difference are expressed in radians, B's coordinates are:
+with the shorter signed longitude difference from A to B. The following
+expressions for B's coordinates use latitudes and a longitude difference
+in radians.
 
 ```text
 east_B  = R cos(latitude_A) longitude_difference
@@ -72,40 +56,17 @@ exactly 180-degree longitude difference also raises `ValueError` because its
 local direction is ambiguous. The combined function validates coordinates
 even when vertical separation would suffice immediately.
 
-The local approximation needs separate error bounds if a caller requires a
-guarantee about physical separation. The conversion does not account for
-Earth curvature or differences in local north between the aircraft, or
-estimate the resulting error. Bounds on these differences must hold throughout
-the checked interval and be included in the applicable
-[deviation bounds](#deviation-bounds). A bound on the initial position alone
-does not cover later projection or heading-frame error. The model is intended
-for local encounters; valid coordinates do not establish its accuracy.
+The projection is a local approximation. It neglects the curvature of the Earth and the difference in local north between the two aircraft. The library does not estimate these errors. To draw conclusions about physical separation, the [deviation bounds](#deviation-bounds) must cover the effects of the projection throughout the interval. An initial position error bound alone cannot account for subsequent errors in the direction of flight.
 
-For callers that already have positions and headings in a common Cartesian
-east/north frame, `HeadingPair`, `certify_heading_separation` and
-`certify_heading_separation_with_vertical` accept `relative_position_m`
-directly, with A minus B and east before north, in metres. The geographic
-functions perform the conversion and call these same solvers with the same
-options. The returned types, status meanings, deviation envelopes and
-vertical timing rules are identical.
+In a common Cartesian frame, `HeadingPair`, `certify_heading_separation` and `certify_heading_separation_with_vertical` take `relative_position_m` directly. It is the position of A minus the position of B in metres, east first and north second. The geographic functions use the same calculation after converting the coordinates.
 
 ## Speed-profile enclosure
 
-The fixed-time position for a constant speed is linear in that speed. The
-two independent speed intervals therefore give an exact relative-position
-convex hull at each time for the constant-speed model. The turn-aware core
-tests separation between those times using scalar and directional bounds,
-subdividing intervals when necessary. A turning encounter can require a
-different separating direction near the closest approach. The heading
-interface allows up to 16 additional bisections of intervals three seconds
-or shorter, shared across the whole query. This limits the work spent on
-close encounters. Every interval still requires a separation bound.
+For a prescribed heading and a constant speed, displacement at any given time is proportional to speed. The four combinations of lower and upper speed limits therefore determine a convex hull of relative positions. At that instant the hull contains exactly the positions attainable at constant speeds.
 
-To cover varying speed, the heading interface compares each profile at time
-`t` with its mean speed over `[0, t]`. That mean lies inside the declared
-interval, so the corresponding constant-speed position is already covered
-by the hull. A deviation envelope bounds the difference between the two
-positions.
+The [interval calculation](#from-the-speed-intervals-to-a-continuous-time-bound) bounds the distance between samples. If the bound is inconclusive, the solver can subdivide the interval and try a different separating direction on each part. The heading interface allows up to 16 further bisections of intervals lasting three seconds or less, shared across the entire calculation. Confirming separation still requires a bound over every interval.
+
+When speed varies, the mean speed of each aircraft over `[0, t]` lies within its speed limits. The hull therefore includes the relative position the aircraft would reach by flying at those mean speeds. The following calculation bounds the difference between this position and the one reached when speed varies.
 
 ### Bounding the displacement error
 
@@ -163,12 +124,9 @@ the first check adds both displacement bounds and the error allowance to
 the required separation. It must bound the hull distance throughout the
 horizon.
 
-If the smallest sampled distance falls below the caller's requested
-separation, the solver checks the four combinations of minimum and maximum
-speeds at that time. Each pair describes an admissible constant-speed
-trajectory. If any pair comes closer than the requested distance, the
-solver returns `unresolved`. This check matters because a numerical fallback
-can enclose the hull in a rectangle whose closest point is unreachable.
+A small sampled distance can arise from a [numerical fallback](#numerical-limits) that encloses the hull in a rectangle. The closest point of the rectangle may be unreachable. If a sample falls below the required separation, the solver therefore tests the four pairs of speed limits at that time. Each pair describes a possible constant-speed trajectory. If any pair gives less than the required separation, the result is `unresolved`.
+
+The [interval bounds](#from-the-speed-intervals-to-a-continuous-time-bound) explain how the solver covers the time between samples.
 
 ### Direct projection of varying speeds
 
@@ -223,10 +181,9 @@ uncertainty from the straight continuation while retaining the preceding
 turn. Different intervals can use different directions. Acceptance requires
 coverage of the entire lateral horizon. An exhausted search remains unresolved.
 
-
 ## Deviation bounds
 
-The caller can declare additional errors through these parameters:
+The following bounds account for errors in the initial position and in the subsequent motion.
 
 | Parameter | Meaning | Contribution to threshold inflation at horizon `T` |
 | --- | --- | --- |
@@ -234,9 +191,7 @@ The caller can declare additional errors through these parameters:
 | `relative_velocity_error_mps` on the query | Pointwise bound on the norm of an additive relative-velocity error | The supplied bound times `T` |
 | `heading_deviation_max_deg` on each `HeadingMotion` | Pointwise circular direction difference from that aircraft's prescribed heading law | `2 U T sin(delta / 2)`, with maximum speed `U` and angular bound `delta` in radians |
 
-The initial enclosure adds these contributions to the speed-profile envelopes. The direct refinement subtracts the same additional-error allowance from its projected distance bounds.
-`result.inflation_m` reports the threshold increase for the initial enclosure check. For an
-unsupported declaration it is zero because no certificate is attempted.
+The first check adds these errors to the allowance for varying speed. `result.inflation_m` gives the total increase in the separation threshold, in metres. It is zero for unsupported motion. The direct projection calculation instead subtracts the error allowance from the projected distances.
 
 The heading bound applies at every instant. An initial heading error of
 one degree can change a left turn from 000° to 180° into a right turn
@@ -253,26 +208,20 @@ weather, aircraft performance or simulator settings.
 
 ## Diagnostics
 
-The decision concerns the declared motion enclosure over the complete
-horizon. The optional `base_` diagnostics describe the underlying
-constant-speed hull before accounting for the deviation envelope.
+The status applies to the entire lookahead period. The optional `base_` diagnostics describe the constant-speed hull before any allowance for deviations.
 
 | `diagnostic_kind` | `base_min_distance_m` | Time information |
 | --- | --- | --- |
 | `straight_minimum` | Minimum distance to the computed straight-flight hull | `base_closest_time_s` is the time reconstructed from that projection. |
 | `sampled_minimum` | Smallest sampled turn-hull distance | `base_closest_time_s` is the sample time. |
-| `interval_bound` | Lower bound on hull distance over an interval | `base_bound_interval_s` gives the endpoints; `base_closest_time_s` is `None`. |
+| `interval_bound` | Lower bound on hull distance over an interval | `base_bound_interval_s` gives the endpoints. `base_closest_time_s` is `None`. |
 | `None` | Unavailable | No distance/time diagnostics are supplied. |
 
 For straight flight the hull normally represents exactly the reachable displacements. If the [numerical fallback](#numerical-limits) replaces it with an enclosing rectangle, the closest point may be unreachable. The reported distance and time then describe the enclosure.
 
-A sampled minimum is not a continuous-time lower bound. Subtracting
-`inflation_m` from it does not produce an executed-motion safety margin.
-Neither a closest-approach time nor a bound interval identifies first
-separation loss. Use `status` for acceptance; computing a conflict-onset time
-requires a separate calculation.
+The aircraft may come closer between samples. Subtracting `inflation_m` from the smallest sampled distance therefore cannot give a guaranteed margin. The time of closest approach and the endpoints of an interval also give no direct indication of when separation would first be lost.
 
-When the directional speed-profile check establishes separation, `profile_min_distance_lower_bound_m` gives its lower bound on distance over the whole lateral horizon, after the declared additional displacement errors. `profile_bound_interval_s` identifies the interval with the smallest computed bound; it is not a closest-approach interval. Both fields are `None` for results from the initial enclosure check and for unresolved or unsupported queries. The retained `base_` diagnostics and `inflation_m` still describe the initial enclosure and may not establish separation on their own.
+When the [direct projection calculation](#direct-projection-of-varying-speeds) confirms separation, `profile_min_distance_lower_bound_m` gives a lower bound for the whole lateral check, including the specified errors. `profile_bound_interval_s` identifies the interval with the lowest bound. Closest approach may occur elsewhere. Both fields are `None` in all other cases. The `base_` diagnostics and `inflation_m` still describe the first check, which may have been inconclusive.
 
 ## Prediction intervals
 
@@ -309,10 +258,7 @@ floating-point implementation uses two separate acceptance margins.
 - The initial enclosure check requires `1e-6 m` of clearance beyond the inflated threshold, including for straight flight and zero-length horizons.
 - The direct speed-profile check requires 25 m beyond the requested separation after accounting for the declared errors. This matches the exclusion band in the high-precision validation. The reported lower bound includes the errors and leaves the 25 m margin for the comparison.
 
-Neither margin is a proved bound on accumulated rounding error.
-When a computed lower bound is within a rounding step of the guarded
-threshold, the decision can depend on whether the compiler combines a
-multiplication and subtraction into one operation.
+The [numerical checks](../paper/validation.md) provide empirical evidence for these margins. The accumulated rounding error across all admissible inputs remains unknown. Within one rounding step of the threshold, the decision can depend on whether the compiler combines a multiplication and subtraction into one operation.
 
 Hull construction uses a shared monotone-chain algorithm with filtered
 orientation signs and an exact expansion fallback for ambiguous signs. If
@@ -324,9 +270,9 @@ construction, distance calculations or time certification.
 The numerical domain limits the initial relative distance plus maximum
 total travel, and the inflated separation threshold, to about 8.8 million
 metres. The shared limit is the guard divided by 512 times binary64 machine
-epsilon. It keeps floating-point spacing small relative to the guard; the
-factor is an engineering resolution policy. Separate speed and time limits
-prevent overflow in intermediate calculations.
+epsilon. The factor of 512 keeps the spacing between representable values small
+compared with the guard. Separate speed and time limits prevent overflow
+in intermediate calculations.
 
 Queries outside the supported numerical domain return `unresolved` from
 the heading interface. Legacy lateral functions return `False` with
@@ -334,27 +280,58 @@ unavailable distance/time diagnostics. These outcomes do not establish a
 conflict. The [numerical validation guide](../paper/validation.md) describes
 the independent checks and their scope.
 
-## Existing lateral core
+## Lateral separation at constant speeds
 
-Both turning interfaces use the same [fixed-rate motion model](../geometric_safety/_motion.py).
-The signed sweep and turn duration determine the path at every speed.
-The [interval solver](../geometric_safety/relevant_aircraft.py) works in metres
-and seconds. The heading interface also uses the same turns in its
-[direct speed-profile calculation](../geometric_safety/_speed_profiles.py).
+Both interfaces use the same [fixed-rate turn model](../geometric_safety/_motion.py). The angle and duration of the turn determine the path at each speed. The [interval solver](../geometric_safety/relevant_aircraft.py) works in metres and seconds. The [direct projection calculation](../geometric_safety/_speed_profiles.py) uses the same heading as a function of time.
 
 `catch_up_projection_interval` uses one convex projection for straight
 headings. Its exact-real geometry also covers measurable speed variation
 within the declared intervals, since each accumulated displacement depends
 only on the mean speed over that interval.
 
-If you supply `velocity_hull`, the solver uses it directly. Despite its name, this array contains **relative displacements in metres**, including zero. Recompute it with `compute_relative_velocity_hull` whenever either heading, either speed interval or the horizon changes. The solver cannot detect a hull left over from a different query. A `rel_pos_override` replaces the geographic positions with A minus B in metres, east first and north second.
+The optional `velocity_hull` contains **relative displacements in metres**, including zero. The solver uses this array directly and cannot detect a hull calculated for a different encounter. Recompute it with `compute_relative_velocity_hull` whenever either heading, either speed interval or the lookahead period changes. An optional `rel_pos_override` replaces the geographic positions with the position of A relative to B in metres, east first and north second.
 
-`catch_up_projection_interval_with_turns` assumes constant speed over the
-horizon unless one of its specific deviation envelopes is supplied. It uses
-exact fixed-time reachable hulls and sufficient continuous-time interval
-checks. A scalar distance bound handles easy intervals, and projected-motion
-bounds along separating directions can certify additional intervals before
-subdivision.
+`catch_up_projection_interval_with_turns` assumes constant speeds unless one of the [deviation bounds for turns](#deviations-during-a-turn) is specified. It bounds separation over each interval, first using the rate at which the distance can change and then, if necessary, by projecting the relative motion onto selected directions.
+
+### From the speed intervals to a continuous-time bound
+
+Let $r_0=p_A(0)-p_B(0)$ and let $u_i(t)$ denote the unit heading vector of aircraft $i$. Write $[L_i,U_i]$ for its speed interval. For fixed headings the relative velocities form the convex set
+
+$$
+V=\{s_Au_A-s_Bu_B : s_i\in[L_i,U_i],\ i=A,B\}.
+$$
+
+Its four corners $v_j$ determine the set of all displacements over a lookahead period $T$.
+
+$$
+\{tv:0\le t\le T,\ v\in V\}=\operatorname{conv}\{0,Tv_1,Tv_2,Tv_3,Tv_4\}.
+$$
+
+The weights of the four terms $Tv_j$ in a convex combination sum to some $\lambda\in[0,1]$. For $\lambda>0$, normalising those weights gives a velocity in $V$ at time $\lambda T$. Conversely, scaling any convex combination of the corners by $t/T$ gives a point in this hull for $T>0$. At $T=0$ the only displacement is zero. Projecting $-r_0$ onto the hull gives the minimum separation as the distance from $-r_0$ to the hull.
+
+For a turn, let $b_i(t)=\int_0^t u_i(x)\,dx$. The [motion calculation](../geometric_safety/_motion.py) integrates the rotating heading up to turn completion and adds the straight displacement afterwards. At any fixed time the positions for constant speeds form the hull
+
+$$
+H(t)=\{r_0+s_A b_A(t)-s_B b_B(t) : s_i\in[L_i,U_i],\ i=A,B\}.
+$$
+
+The four pairs of speed limits still determine the hull, even when it reduces to a segment or point. Let $d(t)$ be its distance from the origin. A point with fixed convex weights moves no faster than the fastest corner, so a speed bound $L$ for all four corners on $[a,b]$ gives $|d(t)-d(s)|\le L|t-s|$ on that interval. Adding the lower estimates from the endpoints gives
+
+$$
+d(t)\ge \frac{d(a)+d(b)-L(b-a)}{2}.
+$$
+
+The sum of the maximum speeds is always a valid $L$. A tighter value follows from the squared relative speed $s_A^2+s_B^2-2s_A s_B\cos(\Delta h)$. Between turn completions the heading difference $\Delta h$ is linear, so it suffices to check each endpoint and any crossing of an odd multiple of $\pi$.
+
+If this bound is inconclusive, the [interval calculation](../geometric_safety/_intervals.py) tries directions from the closest points of the two endpoint hulls and their combined hull. For a fixed unit direction, the projection $q$ of a corner with projected velocity in $[m,M]$ satisfies
+
+$$
+q(t)\ge\max\{q(a)+m(t-a),\ q(b)-M(b-t)\}.
+$$
+
+The minimum of the right-hand side occurs at an endpoint or where the two lines meet. A common lower bound for all four corners also holds for every convex combination. The solver applies the deviation allowance at the right endpoint since it is nondecreasing. If neither bound suffices, the solver bisects the interval. A sample below the required distance or an interval left unresolved at the subdivision limit prevents acceptance.
+
+### Deviations during a turn
 
 The optional `turn_speed_schedule_uncertainty_kt` limits the difference between each speed during the executed turn and the single constant speed flown before and after it. All speeds must lie in the declared interval. With a range of 220–280 kt and a 10 kt allowance, an aircraft maintaining 270 kt outside the turn may fly at 260–280 kt during it. Use `HeadingPair` when speed may vary throughout the horizon.
 
@@ -445,18 +422,9 @@ matching constant speed may change with $t$.
 
 ## Vertical filtering
 
-The package also provides an independent vertical cleared-band timing
-check. It is an engineering extension and is not part of the lateral-only
-paper experiments. `certify_heading_separation_with_vertical` applies it to
-the heading interface and determines the required lateral horizon internally.
-The existing combined functions use the same timing calculation.
+Vertical separation can reduce the time for which lateral separation is required. Both interfaces use the time at which the remaining altitude bands are first far enough apart. The heading interface also verifies the unrounded gap at that time.
 
-`time_to_vertical_overlap_resolution` calculates when the two remaining
-current-to-selected flight-level bands become separated by the required
-vertical gap. Supply `vertical_rate_fpm` as a shared minimum climb/descent
-rate magnitude. Direction is determined by current and selected levels.
-Defaults are 1,000 ft/min and a gap of 10 flight levels. Negative rate inputs
-are treated as magnitudes.
+`time_to_vertical_overlap_resolution` estimates this time. The argument `vertical_rate_fpm` gives a common minimum rate of climb or descent. The current and selected levels determine the direction. The defaults are 1,000 ft/min and a gap of 10 flight levels. This helper uses the magnitude of a negative rate.
 
 For a climb, the possible altitude band extends from the level reached at
 the minimum rate up to the selected level. For a descent, it extends from
@@ -469,23 +437,22 @@ shrinkage preserves that separation.
 This argument permits different, time-varying rates for the two aircraft,
 each no less than the supplied minimum until its selected level is reached.
 Both must move towards their selected levels without overshoot and then
-remain there. The calculation compares whole altitude bands, rather than
-assuming that flying both aircraft at the minimum rate gives the smallest
-vertical separation. If the aircraft have different guaranteed minimum
-rates, use the smaller as the shared lower bound; this may postpone the
-calculated resolution time.
+remain there. Flying both aircraft at the minimum rate need not give the
+smallest vertical separation, so the calculation compares the full bands.
+If the minimum rates differ, use the smaller of the two. This may delay the
+time at which the calculation can confirm vertical separation.
 
-Band edges are rounded towards one another to multiples of 10 flight levels
-by default. Pass `rounded=0` to the standalone helper, or
-`vertical_rounding_fl=0` to a combined function, to disable that rounding.
-The standalone and legacy checks raise `ValueError` if the magnitude of an edge's grid index exceeds `2**52`. The combined heading check falls back to the full lateral horizon for levels or grid sizes outside its supported range.
-The standalone helpers and existing combined functions apply a tolerance of
+By default, band edges are rounded towards one another to multiples of 10 flight levels. Setting `rounded=0` in the standalone helpers or `vertical_rounding_fl=0` in the combined functions disables rounding.
+
+The standalone helpers and the combined functions taking nominal speeds raise `ValueError` if the magnitude of an edge's grid index exceeds `2**52`. The combined heading check uses the full lateral horizon for levels or grid sizes outside its supported range.
+
+The standalone helpers and the combined functions taking nominal speeds apply a tolerance of
 `1e-9` flight levels to each compared edge at a grid boundary. An edge within
 that tolerance can be treated as lying on the boundary. This can enlarge the
 reported gap by up to `2e-9` flight levels, or `2e-7` ft, before accounting for
-other floating-point error. The tolerance suppresses changes of grid cell
-caused by tiny boundary differences; it is not an error bound on the motion
-calculation.
+other floating-point error. The tolerance keeps small differences near a grid
+boundary from changing the rounded level. It gives no bound on the error
+in the predicted motion.
 
 The heading interface's combined check separately verifies the unrounded
 gap using exact integer arithmetic on the supplied floating-point values.
@@ -494,8 +461,7 @@ this interface. If a proposed resolution time is early, the check moves it
 later and verifies it again. The returned time is sufficient for separation
 and need not be the first possible time.
 
-For example, one aircraft remains at FL100 while the other climbs immediately
-from FL100 to FL120 at no less than 1,000 ft/min:
+In this example A maintains FL100 and B climbs immediately from FL100 to FL120 at a minimum of 1,000 ft/min.
 
 ```python
 from geometric_safety import time_to_vertical_overlap_resolution
@@ -512,8 +478,6 @@ resolution_time_s = time_to_vertical_overlap_resolution(
 print(resolution_time_s)
 ```
 
-Output:
-
 ```text
 60.0
 ```
@@ -524,7 +488,7 @@ bands are already separated.
 
 The combined functions use this calculation to shorten the lateral horizon.
 `catch_up_projection_interval_with_vertical` uses straight headings, and
-`catch_up_projection_interval_with_turns_and_vertical` includes turns:
+`catch_up_projection_interval_with_turns_and_vertical` allows either aircraft to turn.
 
 ```python
 from geometric_safety import catch_up_projection_interval_with_turns_and_vertical
@@ -556,39 +520,24 @@ is_safe, _, _, resolution_time_s = catch_up_projection_interval_with_turns_and_v
 print(bool(is_safe), resolution_time_s)
 ```
 
-Output:
-
 ```text
 True 60.0
 ```
 
-If vertical bands are already resolved, the combined decision is safe and
-the returned lateral diagnostics describe the geometry at time zero. If
-they never resolve, the lateral solver checks the full requested horizon.
-Otherwise, it only checks up to the vertical resolution time, capped at the
-requested horizon.
+The combined functions taking nominal speeds report lateral diagnostics at time zero if the bands are already sufficiently far apart. Otherwise they check lateral separation until the bands separate or the lookahead period ends, whichever comes first.
 
-The heading interface's combined function takes `minimum_vertical_rate_fpm`
-explicitly. It returns a `CombinedHeadingAssuranceResult` with:
+The heading interface requires an explicit `minimum_vertical_rate_fpm`. Its `CombinedHeadingAssuranceResult` includes the following fields.
 
-- `status` and `reason` for the whole requested horizon;
-- `vertical_resolution_time_s`, or `None` if no usable resolution time was established;
-- `lateral_horizon_s`, capped at the requested horizon;
-- `lateral_result`, the heading solver's result over that lateral interval.
+| Field | Meaning |
+| --- | --- |
+| `status`, `reason` | Decision and explanation for the entire lookahead period |
+| `vertical_resolution_time_s` | Time from which vertical separation is assured, or `None` if no such time could be verified |
+| `lateral_horizon_s` | Duration of the lateral check, capped at the requested horizon |
+| `lateral_result` | Result of the lateral check, or `None` if vertical separation suffices from the start |
 
-If the altitude bands are already separated, the combined result is
-`certified_safe`, the lateral horizon is zero and `lateral_result` is `None`.
-The horizontal law can be unsupported in this case, since vertical
-separation alone establishes the condition. Malformed numeric inputs still
-raise `ValueError`. Otherwise, a required lateral check retains its normal
-`certified_safe`, `unresolved` or `unsupported` status. Its inflation, distance
-and time diagnostics describe only the interval actually checked.
+If vertical separation is assured from the start, the result is `certified_safe` even when the lateral motion is unsupported. Invalid numeric inputs still raise `ValueError`. When a lateral check is required, its status determines the combined result. Its distance and time diagnostics apply only to the interval checked.
 
-Unlike the existing combined functions, this interface rejects negative
-minimum rates, negative gaps and negative or non-integer rounding steps.
-With a zero minimum the check cannot assume any vertical progress. It can
-still certify bands that are separated initially. Flight levels describe exact levels within
-the model; there is no altitude-error allowance in this interface.
+The heading interface requires a nonnegative minimum rate, a nonnegative gap and a nonnegative integer rounding step. With a minimum rate of zero, either aircraft may remain at its initial level. The model treats the flight levels as exact and makes no allowance for altitude error.
 
 If the vertical calculation cannot supply a verified, representable time,
 the combined function retains the full lateral horizon. The numerical guard
@@ -606,9 +555,4 @@ the selected level is reached. An eventual rate does not cover an initial
 delay or ramp-up. The lateral speed and turn assumptions must also hold
 throughout the lateral check, including during altitude changes.
 
-A zero required vertical gap retains the mathematical nonnegative-gap
-criterion in the library. It does not disable vertical checking and can make
-coincident, zero-width altitude bands satisfy that criterion. The visualiser
-requires a positive gap. When vertical checking is enabled, API requests
-must explicitly declare both aircraft's current and selected levels and the
-minimum climb/descent rate; omitted values cannot support a certificate.
+A zero required gap still applies the vertical check. In this case two aircraft maintaining the same flight level would meet the mathematical criterion. The visualiser requires a positive gap. With vertical separation enabled, requests to the visualiser must specify the current and selected levels of both aircraft and the minimum rate of climb or descent.

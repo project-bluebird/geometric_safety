@@ -1,4 +1,4 @@
-"""Vertical cleared-band timing for aircraft level changes."""
+"""Compute the gap between the altitude bands remaining during changes of level."""
 
 from fractions import Fraction
 import math
@@ -52,8 +52,7 @@ def _rate_fl_per_second(vertical_rate_fpm: float) -> float:
 
 @numba.njit(cache=True, fastmath=False)
 def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: float, t_s: float) -> float:
-    """
-    Return the aircraft level after flying toward its selected level for `t_s`.
+    """Return the aircraft level after flying toward its selected level for `t_s`.
 
     Levels are expressed as flight levels, so FL350 is passed as `350.0`. The vertical
     rate is expressed in feet per minute and is applied with the sign required to move
@@ -76,6 +75,11 @@ def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: f
     -------
     float
         Aircraft flight level at `t_s`.
+
+    Raises
+    ------
+    ValueError
+        If a level, the rate or the elapsed time is non-finite.
     """
     _validate_vertical_motion(current_fl, selected_fl, vertical_rate_fpm, t_s)
     # The vertical model is deliberately simple: fly at constant vertical rate toward
@@ -99,7 +103,7 @@ def level_at_time_fl(current_fl: float, selected_fl: float, vertical_rate_fpm: f
 def _vertical_band_at_time_fl(
     current_fl: float, selected_fl: float, vertical_rate_fpm: float, t_s: float
 ) -> tuple[float, float]:
-    """Return the remaining cleared-to-selected level band at time `t_s`."""
+    """Return the band between the predicted and selected levels at time `t_s`."""
     # At time t, the aircraft still occupies the controller-relevant interval from its
     # instantaneous level to its selected level. The order depends on climb vs descent.
     level_fl = level_at_time_fl(current_fl, selected_fl, vertical_rate_fpm, t_s)
@@ -184,15 +188,15 @@ def vertical_band_gap_fl(
     t_s: float = 0.0,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> float:
-    """
-    Return the signed gap between the two remaining vertical bands.
+    """Return the signed gap between the two remaining vertical bands.
 
     A positive value is the distance between the bands in flight levels. Zero
     means their edges touch. A negative value gives the signed displacement
     needed to bring the bands to contact by moving them apart. For example,
-    [100, 140] and [110, 120] give -20 FL without rounding. Compared edges are
-    rounded toward each other to multiples of `rounded`. Pass `rounded <= 0`
-    for unrounded edges.
+    [100, 140] and [110, 120] give -20 FL without rounding. The two edges
+    are rounded towards each other to multiples of `rounded`. A nonpositive
+    grid spacing disables rounding.
+
     With rounding enabled, a 1e-9 FL tolerance per edge can snap an edge to a
     nearby grid boundary and enlarge the reported gap by up to 2e-9 FL, apart
     from arithmetic error. This helper does not independently bound that error.
@@ -221,6 +225,12 @@ def vertical_band_gap_fl(
     -------
     float
         Signed gap between the remaining vertical bands, in flight levels.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
     """
     _validate_vertical_options(0.0, rounded)
     # Either B can be above A, or A can be above B. The signed gap is whichever of those
@@ -259,8 +269,7 @@ def vertical_bands_are_resolved(
     t_s: float = 0.0,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> bool:
-    """
-    Return whether the computed band gap reaches `required_gap_fl`.
+    """Return whether the computed band gap reaches `required_gap_fl`.
 
     This comparison inherits vertical_band_gap_fl's 1e-9 FL tolerance per
     rounded edge and floating-point arithmetic. It is not an independent
@@ -293,6 +302,12 @@ def vertical_bands_are_resolved(
     bool
         True if the computed gap, including the grid tolerance, reaches
         `required_gap_fl`.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
     """
     _validate_vertical_options(required_gap_fl, rounded)
     if required_gap_fl < 0.0:
@@ -471,8 +486,7 @@ def time_to_vertical_overlap_resolution(
     required_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
     rounded: int = DEFAULT_VERTICAL_ROUNDING_FL,
 ) -> float:
-    """
-    Estimate the first time at which the remaining vertical bands are resolved.
+    """Estimate the first time at which the remaining vertical bands are resolved.
 
     Each aircraft is assumed to fly from current level toward selected level at
     `vertical_rate_fpm`, stopping once selected level is reached. At any time, its
@@ -504,7 +518,7 @@ def time_to_vertical_overlap_resolution(
     rounded : int, optional
         Flight-level rounding step used before measuring the gap. The lower compared
         level is rounded upward and the higher compared level is rounded downward.
-        Pass `rounded <= 0` to use unrounded floating-point band edges.
+        A nonpositive value disables rounding of the band edges.
 
     Returns
     -------
@@ -512,6 +526,12 @@ def time_to_vertical_overlap_resolution(
         Estimated first time in seconds at which the remaining vertical bands are separated by
         `required_gap_fl`; `0.0` if already resolved; or
         `VERTICAL_OVERLAP_NEVER_RESOLVES_S` if they never resolve.
+
+    Raises
+    ------
+    ValueError
+        If an input is non-finite or a rounding index exceeds the supported
+        numerical range.
 
     Notes
     -----
@@ -607,7 +627,7 @@ def _exact_gap_deficit(
     rate_ratio: tuple[int, int],
     time_ratio: tuple[int, int],
 ) -> int:
-    """Return an exact deficit numerator; positive means insufficient separation.
+    """Return the exact deficit numerator. A positive value indicates insufficient separation.
 
     Levels and required_gap share level_denominator. The returned numerator
     has denominator level_denominator * progress_den, defined below.

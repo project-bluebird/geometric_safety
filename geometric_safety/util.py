@@ -1,10 +1,4 @@
-"""Generic geometry primitives and aviation/geospatial utilities.
-
-Nothing in this module knows about the reachability solver or its specific
-models. Functions here are pure 2-D computational geometry (convex hulls,
-projections, point-in-polygon) plus a handful of aviation coordinate helpers
-(heading vectors, local tangent-plane projection, heading arithmetic).
-"""
+"""Planar geometry, heading calculations and conversion to local coordinates."""
 
 import math
 
