@@ -2,7 +2,8 @@
 
 These tools check the lateral geometry and compare complete package versions.
 Run them from the repository root. The tests and numerical audit need the
-development dependencies installed by `uv sync --locked`. Each pytest run uses
+development dependencies installed by `uv sync --locked`. The full test suite
+also uses the `apps` and `browser` groups. Each pytest run uses
 a fresh Numba cache, because persistent compiled callers can retain an older
 version of an imported helper.
 
@@ -14,7 +15,8 @@ Directional benchmarks also verify their input file across this interval.
 ## Independent numerical reference
 
 ```bash
-uv run --locked pytest tests/ paper/tests/
+uv sync --locked --group apps --group browser
+uv run --locked --no-sync pytest tests/ paper/tests/
 uv run --locked python -m paper.validate_performance_numerics \
   --output numerical_reference.json
 ```
@@ -74,7 +76,9 @@ The Linux benchmark uses CPU affinity and records both wall and thread CPU
 time. Set `--cpu` to an available logical CPU. Affinity does not reserve it.
 The scalar reference is fixed at commit
 `9b7869d363286e69aa45471c11d13b83861320e9`, for which the regression controls
-are defined.
+are defined. A shallow or single-branch checkout may lack that commit.
+If `git cat-file -e 9b7869d363286e69aa45471c11d13b83861320e9^{commit}` fails,
+fetch the reference with `git fetch origin 9b7869d363286e69aa45471c11d13b83861320e9`.
 
 Prepare a fresh output directory, the reference package and an installed wheel:
 
