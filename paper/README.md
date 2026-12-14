@@ -32,10 +32,14 @@ uv run --locked python -m paper.plot_heading_study \
     paper_eval_outputs/heading_study
 ```
 
-The run saves the protocol, source hashes, individual reference bounds and
-library decisions. Summarising writes `summary.json` and `report.md`; measurement
-adds warm and cold timings plus a separate vertical-progress example. Plotting
-uses these saved outputs to produce figures and `study-results.md`.
+The run saves the protocol, generated inputs, source hashes, individual
+reference bounds and library decisions. Summarising writes `summary.json`
+and `report.md`. Warm and cold timing runs check the package, protocol and
+generated inputs against `manifest.json`. They compare the inputs with the
+cases derived from the protocol and check the summary menus against the
+completed results. Both runs recheck the package and all study files they
+read before writing timings. The warm run also saves a vertical-progress
+example. Plotting uses these outputs to produce figures and `study-results.md`.
 
 The protocol fixes synthetic inputs for numerical comparison. Its library
 metadata identifies the baseline; `manifest.json` records the package actually
