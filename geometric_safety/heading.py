@@ -69,6 +69,10 @@ def _finite_float(name: str, value: RealScalar, *, nonnegative: bool = False) ->
     if type(value) is float:
         result = value
     else:
+        # A zero-dimensional array can compare equal to a rounded float even
+        # when its integer value has changed.
+        if isinstance(value, np.ndarray):
+            raise ValueError(f"{name} must be a real scalar")
         if isinstance(value, (bool, np.bool_)):
             raise ValueError(f"{name} must be a number, not a boolean")
         # NumPy can round a wide integer when comparing it with a float.
@@ -85,6 +89,12 @@ def _finite_float(name: str, value: RealScalar, *, nonnegative: bool = False) ->
     if nonnegative and result < 0.0:
         raise ValueError(f"{name} must be nonnegative")
     return result
+
+
+def _heading_degrees(name: str, value: RealScalar) -> float:
+    if isinstance(value, (int, np.integer)) and abs(int(value)) > 2**53:
+        value = int(value) % 360
+    return _finite_float(name, value)
 
 
 def _speed_limits(lower: RealScalar, upper: RealScalar, unit: Literal["kt", "mps"]) -> tuple[float, float]:
@@ -146,42 +156,50 @@ class HeadingMotion:
     turn_delay_s: float = 0.0
     heading_deviation_max_deg: float = 0.0
 
-    def __post_init__(self) -> None:
-        # NumPy scalars can otherwise select integer or single-precision
-        # arithmetic when forming speed intervals and displacement bounds.
-        for name in (
-            "heading0_deg",
-            "target_heading_deg",
-            "turn_rate_deg_s",
-            "turn_delay_s",
-            "heading_deviation_max_deg",
-        ):
-            value = getattr(self, name)
-            angle = name in ("heading0_deg", "target_heading_deg")
-            if angle and isinstance(value, (int, np.integer)) and abs(int(value)) > 2**53:
-                value = int(value) % 360
-            converted = _finite_float(name, value, nonnegative=not angle)
-            if type(value) is not float:
-                object.__setattr__(self, name, converted)
-        lower, upper = _speed_limits(self.speed_min_mps, self.speed_max_mps, "mps")
+    def __init__(
+        self,
+        *,
+        heading0_deg: RealScalar,
+        target_heading_deg: RealScalar,
+        turn_rate_deg_s: RealScalar,
+        speed_min_mps: RealScalar,
+        speed_max_mps: RealScalar,
+        turn_direction: Literal["shortest", "left", "right"] = "shortest",
+        heading_law: Literal["fixed_rate", "speed_dependent", "route_turn"] = "fixed_rate",
+        turn_delay_s: RealScalar = 0.0,
+        heading_deviation_max_deg: RealScalar = 0.0,
+    ) -> None:
+        # Store binary64 values so NumPy inputs cannot change the precision
+        # of subsequent speed and displacement calculations.
+        lower, upper = _speed_limits(speed_min_mps, speed_max_mps, "mps")
+        rate = _finite_float("turn_rate_deg_s", turn_rate_deg_s, nonnegative=True)
+        delay = _finite_float("turn_delay_s", turn_delay_s, nonnegative=True)
+        deviation = _finite_float("heading_deviation_max_deg", heading_deviation_max_deg, nonnegative=True)
+        if deviation > 180.0:
+            raise ValueError("heading_deviation_max_deg must be at most 180")
+        object.__setattr__(self, "heading0_deg", _heading_degrees("heading0_deg", heading0_deg))
+        object.__setattr__(self, "target_heading_deg", _heading_degrees("target_heading_deg", target_heading_deg))
+        object.__setattr__(self, "turn_rate_deg_s", rate)
         object.__setattr__(self, "speed_min_mps", lower)
         object.__setattr__(self, "speed_max_mps", upper)
-        if self.heading_deviation_max_deg > 180.0:
-            raise ValueError("heading_deviation_max_deg must be at most 180")
+        object.__setattr__(self, "turn_direction", turn_direction)
+        object.__setattr__(self, "heading_law", heading_law)
+        object.__setattr__(self, "turn_delay_s", delay)
+        object.__setattr__(self, "heading_deviation_max_deg", deviation)
 
     @classmethod
     def from_knots(
         cls,
         *,
-        heading0_deg: float,
+        heading0_deg: RealScalar,
         speed_min_kt: RealScalar,
         speed_max_kt: RealScalar,
-        target_heading_deg: float | None = None,
-        turn_rate_deg_s: float = 0.0,
+        target_heading_deg: RealScalar | None = None,
+        turn_rate_deg_s: RealScalar = 0.0,
         turn_direction: Literal["shortest", "left", "right"] = "shortest",
         heading_law: Literal["fixed_rate", "speed_dependent", "route_turn"] = "fixed_rate",
-        turn_delay_s: float = 0.0,
-        heading_deviation_max_deg: float = 0.0,
+        turn_delay_s: RealScalar = 0.0,
+        heading_deviation_max_deg: RealScalar = 0.0,
     ) -> Self:
         """Construct a motion from lower and upper speed limits in knots.
 
@@ -297,10 +315,10 @@ class HeadingAssuranceResult(_HeadingDecision):
 
 
 def _validated_heading_inputs(
-    relative_position_m: tuple[float, float],
-    separation_threshold_m: float,
-    relative_position_error_m: float,
-    relative_velocity_error_mps: float,
+    relative_position_m: tuple[RealScalar, RealScalar],
+    separation_threshold_m: RealScalar,
+    relative_position_error_m: RealScalar,
+    relative_velocity_error_mps: RealScalar,
 ) -> tuple[tuple[float, float], float, float, float]:
     """Validate the time-independent inputs before either separation shortcut."""
     if len(relative_position_m) != 2:
@@ -419,14 +437,14 @@ def _straight_query(
 
 
 def certify_heading_separation(
-    relative_position_m: tuple[float, float],
+    relative_position_m: tuple[RealScalar, RealScalar],
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    separation_threshold_m: float,
-    horizon_s: float,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> HeadingAssuranceResult:
     """Check lateral separation over a closed time interval.
 

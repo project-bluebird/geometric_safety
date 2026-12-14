@@ -1,6 +1,6 @@
 """Check one pair from a common start time over one or more prediction intervals."""
 
-from dataclasses import KW_ONLY, dataclass, field
+from dataclasses import KW_ONLY, dataclass
 import math
 from numbers import Integral
 from typing import Self
@@ -10,8 +10,8 @@ from numpy.typing import NDArray
 
 from geometric_safety.combined import (
     CombinedHeadingAssuranceResult,
+    VerticalSeparation,
     _certify_combined_heading,
-    _validated_vertical_resolution_s,
 )
 from geometric_safety.geographic import _relative_position_from_latlon
 from geometric_safety.heading import (
@@ -22,78 +22,6 @@ from geometric_safety.heading import (
     _finite_float,
     _validated_heading_inputs,
 )
-from geometric_safety.vertical import DEFAULT_VERTICAL_ROUNDING_FL, DEFAULT_VERTICAL_SEPARATION_FL
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class VerticalSeparation:
-    """Describe the change of level for each aircraft and the required vertical gap.
-
-    Parameters
-    ----------
-    a_current_fl, a_selected_fl, b_current_fl, b_selected_fl : float
-        Current and selected flight levels of each aircraft (one FL is 100 ft).
-    minimum_vertical_rate_fpm : float
-        Minimum climb or descent magnitude in ft/min, shared by both aircraft.
-        A value of zero allows either aircraft to remain at its current level.
-    required_vertical_gap_fl : float, optional
-        Required gap between the remaining altitude bands in flight levels.
-        Zero permits coincident levels.
-    vertical_rounding_fl : int, optional
-        Flight-level grid for conservative rounding. Zero disables rounding.
-
-    Attributes
-    ----------
-    resolution_time_s : float or None
-        Time after which the bands remain separated, measured from the
-        initial state. None requires checking the full lateral horizon.
-
-    Raises
-    ------
-    ValueError
-        If a level is non-finite, a magnitude is negative or the rounding
-        grid is invalid.
-
-    Notes
-    -----
-    Each aircraft must move towards its selected level immediately at or
-    above the minimum rate, without overshoot, then maintain that level.
-    The levels are treated as exact. The horizontal speed bounds must include
-    any changes during the climb or descent.
-    """
-
-    a_current_fl: float
-    a_selected_fl: float
-    b_current_fl: float
-    b_selected_fl: float
-    minimum_vertical_rate_fpm: float
-    required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL
-    vertical_rounding_fl: int | np.integer = DEFAULT_VERTICAL_ROUNDING_FL
-    resolution_time_s: float | None = field(init=False)
-
-    def __post_init__(self) -> None:
-        resolution = _validated_vertical_resolution_s(
-            self.a_current_fl,
-            self.a_selected_fl,
-            self.b_current_fl,
-            self.b_selected_fl,
-            self.minimum_vertical_rate_fpm,
-            self.required_vertical_gap_fl,
-            self.vertical_rounding_fl,
-        )
-        # Store the same immutable values used to calculate the cached time.
-        for name in (
-            "a_current_fl",
-            "a_selected_fl",
-            "b_current_fl",
-            "b_selected_fl",
-            "minimum_vertical_rate_fpm",
-            "required_vertical_gap_fl",
-        ):
-            value = getattr(self, name)
-            if type(value) is not float:
-                object.__setattr__(self, name, float(value))
-        object.__setattr__(self, "resolution_time_s", resolution)
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,17 +80,30 @@ class HeadingPair:
     relative_velocity_error_mps: float = 0.0
     vertical: VerticalSeparation | None = None
 
-    def __post_init__(self) -> None:
+    def __init__(
+        self,
+        a: HeadingMotion,
+        b: HeadingMotion,
+        *,
+        relative_position_m: tuple[RealScalar, RealScalar],
+        separation_threshold_m: RealScalar,
+        relative_position_error_m: RealScalar = 0.0,
+        relative_velocity_error_mps: RealScalar = 0.0,
+        vertical: VerticalSeparation | None = None,
+    ) -> None:
         position, threshold, position_error, velocity_error = _validated_heading_inputs(
-            self.relative_position_m,
-            self.separation_threshold_m,
-            self.relative_position_error_m,
-            self.relative_velocity_error_mps,
+            relative_position_m,
+            separation_threshold_m,
+            relative_position_error_m,
+            relative_velocity_error_mps,
         )
+        object.__setattr__(self, "a", a)
+        object.__setattr__(self, "b", b)
         object.__setattr__(self, "relative_position_m", position)
         object.__setattr__(self, "separation_threshold_m", threshold)
         object.__setattr__(self, "relative_position_error_m", position_error)
         object.__setattr__(self, "relative_velocity_error_mps", velocity_error)
+        object.__setattr__(self, "vertical", vertical)
 
     @classmethod
     def from_latlon(
@@ -174,9 +115,9 @@ class HeadingPair:
         a_lon: RealScalar,
         b_lat: RealScalar,
         b_lon: RealScalar,
-        separation_threshold_m: float,
-        relative_position_error_m: float = 0.0,
-        relative_velocity_error_mps: float = 0.0,
+        separation_threshold_m: RealScalar,
+        relative_position_error_m: RealScalar = 0.0,
+        relative_velocity_error_mps: RealScalar = 0.0,
         vertical: VerticalSeparation | None = None,
     ) -> Self:
         """Construct a pair in a local east/north plane centred on A.
@@ -226,7 +167,7 @@ class HeadingPair:
             vertical=vertical,
         )
 
-    def check(self, horizon_s: float) -> HeadingAssuranceResult | CombinedHeadingAssuranceResult:
+    def check(self, horizon_s: RealScalar) -> HeadingAssuranceResult | CombinedHeadingAssuranceResult:
         """Check separation throughout the requested horizon.
 
         Parameters
@@ -267,7 +208,7 @@ class HeadingPair:
             resolution_s=self.vertical.resolution_time_s,
         )
 
-    def relevance_mask(self, *, steps: int | np.integer, step_s: float) -> NDArray[np.bool_]:
+    def relevance_mask(self, *, steps: int | np.integer, step_s: RealScalar) -> NDArray[np.bool_]:
         """Identify prediction intervals that still require assessment.
 
         Parameters

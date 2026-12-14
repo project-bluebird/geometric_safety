@@ -107,4 +107,4 @@ The following functions take nominal speeds and a common symmetric speed allowan
 
 Multiply a speed in knots by `KT_TO_MPS` to obtain m/s, or a distance in nautical miles by `NMI_TO_M` to obtain metres.
 
-`RealScalar` denotes a Python float or a real NumPy scalar. The heading interface requires [lossless conversion of numeric inputs](motion-models.md#prescribed-heading-motion).
+`RealScalar` accepts Python integers and floats, and NumPy integer and floating-point scalars. The heading interface stores [exactly converted values](motion-models.md#prescribed-heading-motion) as Python floats. For a zero-dimensional NumPy array, pass its scalar value with `value[()]`.

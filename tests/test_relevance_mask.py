@@ -3,7 +3,7 @@
 from cProfile import Profile
 from dataclasses import replace
 import math
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, assert_type
 
 import numpy as np
 import pytest
@@ -17,6 +17,7 @@ from geometric_safety import (
     VerticalSeparation,
     certify_heading_separation,
     certify_heading_separation_from_latlon,
+    certify_heading_separation_with_vertical,
     certify_heading_separation_with_vertical_from_latlon,
 )
 
@@ -262,6 +263,53 @@ def test_speed_limits_cannot_collapse_during_conversion() -> None:
     # Rounding the upper limit down would silently narrow a valid interval.
     with pytest.raises(ValueError, match="speed_max_kt"):
         HeadingMotion.from_knots(heading0_deg=0, speed_min_kt=far, speed_max_kt=far + 1)
+
+
+def test_array_inputs_cannot_reverse_a_turn_or_remove_the_vertical_gap() -> None:
+    # The scalar is 001 degrees. Rounding it to binary64 first gives 000,
+    # which would turn left instead of right towards 180 degrees.
+    heading = np.int64(9007199254741321)
+    motion = replace(overtaking_pair().a, heading0_deg=heading, target_heading_deg=180, turn_rate_deg_s=1)
+    assert motion.heading0_deg == 1
+    with pytest.raises(ValueError, match="heading0_deg"):
+        replace(motion, heading0_deg=np.array(heading))
+
+    levels = VerticalSeparation(
+        a_current_fl=330, a_selected_fl=330, b_current_fl=330, b_selected_fl=330, minimum_vertical_rate_fpm=0
+    )
+    with pytest.raises(ValueError, match="required_vertical_gap_fl"):
+        replace(levels, required_vertical_gap_fl=np.array(False))
+
+
+def test_numpy_scalars_at_public_boundaries_preserve_binary64_state() -> None:
+    zero, speed, level = np.float32(0), np.float32(150), np.int32(330)
+    a = HeadingMotion.from_knots(heading0_deg=zero, speed_min_kt=speed, speed_max_kt=speed)
+    b = HeadingMotion(
+        heading0_deg=zero, target_heading_deg=zero, turn_rate_deg_s=zero, speed_min_mps=zero, speed_max_mps=zero
+    )
+    levels = VerticalSeparation(
+        a_current_fl=level, a_selected_fl=level, b_current_fl=level, b_selected_fl=level, minimum_vertical_rate_fpm=zero
+    )
+    position = (zero, np.int64(-2000))
+    threshold, duration = np.float32(1000), np.float32(10)
+    pair = HeadingPair(a, b, relative_position_m=position, separation_threshold_m=threshold, vertical=levels)
+    assert_type(a.heading0_deg, float)
+    assert_type(pair.relative_position_m, tuple[float, float])
+    assert_type(levels.a_current_fl, float)
+    assert all(type(v) is float for v in (*pair.relative_position_m, pair.separation_threshold_m, levels.a_current_fl))
+    assert pair.relevance_mask(steps=np.int32(2), step_s=duration).tolist() == [False, True]
+    assert pair.check(duration) == certify_heading_separation_with_vertical(
+        position,
+        a,
+        b,
+        a_current_fl=level,
+        a_selected_fl=level,
+        b_current_fl=level,
+        b_selected_fl=level,
+        minimum_vertical_rate_fpm=zero,
+        separation_threshold_m=threshold,
+        horizon_s=duration,
+    )
 
 
 @pytest.mark.parametrize("flag", [False, True, np.bool_(False), np.bool_(True)])

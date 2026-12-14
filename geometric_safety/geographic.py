@@ -46,10 +46,10 @@ def certify_heading_separation_from_latlon(
     a_lon: RealScalar,
     b_lat: RealScalar,
     b_lon: RealScalar,
-    separation_threshold_m: float,
-    horizon_s: float,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> HeadingAssuranceResult:
     """Check lateral separation from simultaneous geographic positions.
 
@@ -110,17 +110,17 @@ def certify_heading_separation_with_vertical_from_latlon(
     a_lon: RealScalar,
     b_lat: RealScalar,
     b_lon: RealScalar,
-    a_current_fl: float,
-    a_selected_fl: float,
-    b_current_fl: float,
-    b_selected_fl: float,
-    minimum_vertical_rate_fpm: float,
-    separation_threshold_m: float,
-    horizon_s: float,
-    required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
+    a_current_fl: RealScalar,
+    a_selected_fl: RealScalar,
+    b_current_fl: RealScalar,
+    b_selected_fl: RealScalar,
+    minimum_vertical_rate_fpm: RealScalar,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    required_vertical_gap_fl: RealScalar = DEFAULT_VERTICAL_SEPARATION_FL,
     vertical_rounding_fl: int | np.integer = DEFAULT_VERTICAL_ROUNDING_FL,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> CombinedHeadingAssuranceResult:
     """Check lateral or vertical separation from geographic positions.
 

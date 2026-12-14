@@ -1,6 +1,6 @@
 """Check aircraft separation using lateral motion and changes of level."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from numbers import Integral
 
@@ -11,6 +11,7 @@ from geometric_safety._deviation import _prepare_deviation_bounds
 from geometric_safety.heading import (
     HeadingAssuranceResult,
     HeadingMotion,
+    RealScalar,
     _certify_heading_separation,
     _finite_float,
     _HeadingDecision,
@@ -33,6 +34,92 @@ from geometric_safety.vertical import (
     _conservative_vertical_resolution_time_s,
     time_to_vertical_overlap_resolution,
 )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VerticalSeparation:
+    """Describe the change of level for each aircraft and the required vertical gap.
+
+    Parameters
+    ----------
+    a_current_fl, a_selected_fl, b_current_fl, b_selected_fl : float
+        Current and selected flight levels of each aircraft (one FL is 100 ft).
+    minimum_vertical_rate_fpm : float
+        Minimum climb or descent magnitude in ft/min, shared by both aircraft.
+        A value of zero allows either aircraft to remain at its current level.
+    required_vertical_gap_fl : float, optional
+        Required gap between the remaining altitude bands in flight levels.
+        Zero permits coincident levels.
+    vertical_rounding_fl : int, optional
+        Flight-level grid for conservative rounding. Zero disables rounding.
+
+    Attributes
+    ----------
+    resolution_time_s : float or None
+        Time after which the bands remain separated, measured from the
+        initial state. None requires checking the full lateral horizon.
+
+    Raises
+    ------
+    ValueError
+        If a level is non-finite, a magnitude is negative or the rounding
+        grid is invalid.
+
+    Notes
+    -----
+    Each aircraft must move towards its selected level immediately at or
+    above the minimum rate, without overshoot, then maintain that level.
+    The levels are treated as exact. The horizontal speed bounds must include
+    any changes during the climb or descent.
+    """
+
+    a_current_fl: float
+    a_selected_fl: float
+    b_current_fl: float
+    b_selected_fl: float
+    minimum_vertical_rate_fpm: float
+    required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL
+    vertical_rounding_fl: int = DEFAULT_VERTICAL_ROUNDING_FL
+    resolution_time_s: float | None = field(init=False)
+
+    def __init__(
+        self,
+        *,
+        a_current_fl: RealScalar,
+        a_selected_fl: RealScalar,
+        b_current_fl: RealScalar,
+        b_selected_fl: RealScalar,
+        minimum_vertical_rate_fpm: RealScalar,
+        required_vertical_gap_fl: RealScalar = DEFAULT_VERTICAL_SEPARATION_FL,
+        vertical_rounding_fl: int | np.integer = DEFAULT_VERTICAL_ROUNDING_FL,
+    ) -> None:
+        if (
+            isinstance(vertical_rounding_fl, bool)
+            or not isinstance(vertical_rounding_fl, Integral)
+            or vertical_rounding_fl < 0
+        ):
+            raise ValueError("vertical_rounding_fl must be a nonnegative integer")
+
+        # Cache the time for the same binary64 levels and rate that the pair exposes.
+        rate = _finite_float("minimum_vertical_rate_fpm", minimum_vertical_rate_fpm, nonnegative=True)
+        gap = _finite_float("required_vertical_gap_fl", required_vertical_gap_fl, nonnegative=True)
+        object.__setattr__(self, "a_current_fl", _finite_float("a_current_fl", a_current_fl))
+        object.__setattr__(self, "a_selected_fl", _finite_float("a_selected_fl", a_selected_fl))
+        object.__setattr__(self, "b_current_fl", _finite_float("b_current_fl", b_current_fl))
+        object.__setattr__(self, "b_selected_fl", _finite_float("b_selected_fl", b_selected_fl))
+        object.__setattr__(self, "minimum_vertical_rate_fpm", rate)
+        object.__setattr__(self, "required_vertical_gap_fl", gap)
+        object.__setattr__(self, "vertical_rounding_fl", int(vertical_rounding_fl))
+        resolution = _conservative_vertical_resolution_time_s(
+            self.a_current_fl,
+            self.a_selected_fl,
+            self.b_current_fl,
+            self.b_selected_fl,
+            rate,
+            gap,
+            self.vertical_rounding_fl,
+        )
+        object.__setattr__(self, "resolution_time_s", resolution)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,21 +152,21 @@ class CombinedHeadingAssuranceResult(_HeadingDecision):
 
 
 def certify_heading_separation_with_vertical(
-    relative_position_m: tuple[float, float],
+    relative_position_m: tuple[RealScalar, RealScalar],
     a: HeadingMotion,
     b: HeadingMotion,
     *,
-    a_current_fl: float,
-    a_selected_fl: float,
-    b_current_fl: float,
-    b_selected_fl: float,
-    minimum_vertical_rate_fpm: float,
-    separation_threshold_m: float,
-    horizon_s: float,
-    required_vertical_gap_fl: float = DEFAULT_VERTICAL_SEPARATION_FL,
+    a_current_fl: RealScalar,
+    a_selected_fl: RealScalar,
+    b_current_fl: RealScalar,
+    b_selected_fl: RealScalar,
+    minimum_vertical_rate_fpm: RealScalar,
+    separation_threshold_m: RealScalar,
+    horizon_s: RealScalar,
+    required_vertical_gap_fl: RealScalar = DEFAULT_VERTICAL_SEPARATION_FL,
     vertical_rounding_fl: int | np.integer = DEFAULT_VERTICAL_ROUNDING_FL,
-    relative_position_error_m: float = 0.0,
-    relative_velocity_error_mps: float = 0.0,
+    relative_position_error_m: RealScalar = 0.0,
+    relative_velocity_error_mps: RealScalar = 0.0,
 ) -> CombinedHeadingAssuranceResult:
     """Check lateral or vertical separation throughout the horizon.
 
@@ -141,14 +228,14 @@ def certify_heading_separation_with_vertical(
         relative_position_error_m,
         relative_velocity_error_mps,
     )
-    resolution_s = _validated_vertical_resolution_s(
-        a_current_fl,
-        a_selected_fl,
-        b_current_fl,
-        b_selected_fl,
-        minimum_vertical_rate_fpm,
-        required_vertical_gap_fl,
-        vertical_rounding_fl,
+    vertical = VerticalSeparation(
+        a_current_fl=a_current_fl,
+        a_selected_fl=a_selected_fl,
+        b_current_fl=b_current_fl,
+        b_selected_fl=b_selected_fl,
+        minimum_vertical_rate_fpm=minimum_vertical_rate_fpm,
+        required_vertical_gap_fl=required_vertical_gap_fl,
+        vertical_rounding_fl=vertical_rounding_fl,
     )
     return _certify_combined_heading(
         position,
@@ -158,35 +245,7 @@ def certify_heading_separation_with_vertical(
         horizon=horizon,
         position_error=position_error,
         velocity_error=velocity_error,
-        resolution_s=resolution_s,
-    )
-
-
-def _validated_vertical_resolution_s(
-    a_current_fl: float,
-    a_selected_fl: float,
-    b_current_fl: float,
-    b_selected_fl: float,
-    minimum_vertical_rate_fpm: float,
-    required_vertical_gap_fl: float,
-    vertical_rounding_fl: int | np.integer,
-) -> float | None:
-    """Validate the altitude declarations and verify the time once per pair."""
-    if (
-        isinstance(vertical_rounding_fl, bool)
-        or not isinstance(vertical_rounding_fl, Integral)
-        or vertical_rounding_fl < 0
-    ):
-        raise ValueError("vertical_rounding_fl must be a nonnegative integer")
-
-    return _conservative_vertical_resolution_time_s(
-        _finite_float("a_current_fl", a_current_fl),
-        _finite_float("a_selected_fl", a_selected_fl),
-        _finite_float("b_current_fl", b_current_fl),
-        _finite_float("b_selected_fl", b_selected_fl),
-        _finite_float("minimum_vertical_rate_fpm", minimum_vertical_rate_fpm, nonnegative=True),
-        _finite_float("required_vertical_gap_fl", required_vertical_gap_fl, nonnegative=True),
-        int(vertical_rounding_fl),
+        resolution_s=vertical.resolution_time_s,
     )
 
 

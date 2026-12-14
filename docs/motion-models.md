@@ -8,7 +8,7 @@ Each aircraft either maintains its heading or turns immediately at a constant ra
 
 The heading interface calculates with binary64 values (Python `float`).
 It accepts integers and real NumPy scalars that convert exactly. Boolean
-values raise `ValueError` even where a numeric zero is valid.
+values and arrays passed as individual scalar arguments raise `ValueError`.
 Large integer headings are reduced modulo 360 before conversion. Inputs
 that would lose precision during conversion raise `ValueError`. In particular,
 rounding a target just below 180° to 180° can reverse a turn starting from
