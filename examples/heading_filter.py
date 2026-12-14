@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 import math
 
 from geometric_safety import HeadingAssuranceResult, HeadingMotion, certify_heading_separation_from_latlon
-from geometric_safety.util import KT_TO_MPS
 
 CANDIDATE_HEADINGS_DEG = tuple(range(0, 91, 10))
 
@@ -60,13 +59,7 @@ def passing_candidates(
 
 def example_snapshot() -> tuple[AircraftSnapshot, dict[str, AircraftSnapshot]]:
     """Construct synthetic positions and bounds, without measurement errors."""
-    east = HeadingMotion(
-        heading0_deg=90.0,
-        target_heading_deg=90.0,
-        turn_rate_deg_s=3.0,
-        speed_min_mps=190.0 * KT_TO_MPS,
-        speed_max_mps=210.0 * KT_TO_MPS,
-    )
+    east = HeadingMotion.from_knots(heading0_deg=90.0, turn_rate_deg_s=3.0, speed_min_kt=190.0, speed_max_kt=210.0)
     ownship = AircraftSnapshot(1000.0, 51.0, -1.40, east)
     traffic = {
         "opposing": AircraftSnapshot(1000.0, 51.0, -1.0, replace(east, heading0_deg=270.0, target_heading_deg=270.0)),

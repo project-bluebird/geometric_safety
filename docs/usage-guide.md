@@ -27,14 +27,12 @@ In this [heading-filter example](../examples/heading_filter.py), all positions r
 from dataclasses import replace
 
 from geometric_safety import HeadingMotion, certify_heading_separation_from_latlon
-from geometric_safety.util import KT_TO_MPS
 
-a = HeadingMotion(
+a = HeadingMotion.from_knots(
     heading0_deg=90.0,
-    target_heading_deg=90.0,
     turn_rate_deg_s=3.0,
-    speed_min_mps=190.0 * KT_TO_MPS,
-    speed_max_mps=210.0 * KT_TO_MPS,
+    speed_min_kt=190.0,
+    speed_max_kt=210.0,
 )
 traffic = {
     # Each entry contains latitude, longitude and declared motion.
@@ -102,7 +100,9 @@ Supply all relevant traffic, and check each candidate you intend to offer. Testi
 | `unsupported` | Use a method covering that motion; `reason` explains what is unsupported. |
 | `ValueError` | Correct the invalid input, such as reversed speed bounds or a negative horizon. |
 
-Check `result.status`, rather than `if result`. For a stored conflict, `certified_safe` lets you exclude that pair for the declared query. For a heading filter, every required pair must pass. Optional distance and time fields are [diagnostics](motion-models.md#diagnostics), not a conflict-free interval you can skip.
+Check `result.status == "certified_safe"` explicitly. All three status strings are non-empty, so `if result.status:` would also pass for unresolved and unsupported instructions. Only exclude a stored pair for the declared query if it passes. For a heading filter, every required pair must pass.
+
+The optional distance and time fields are [diagnostics](motion-models.md#diagnostics). Use the [relevance mask](../README.md#filter-prediction-intervals) to find intervals you can skip.
 
 ## 2. Include position and velocity errors
 
@@ -113,19 +113,11 @@ A is 10 km north of B, and both travel east. We require 5 NM separation for 120 
 The [uncertainty example](../examples/uncertainty_bounds.py) uses the Cartesian interface. Declare the two speed intervals:
 
 ```python
-from dataclasses import replace
-
 from geometric_safety import HeadingMotion, certify_heading_separation
 from geometric_safety.util import KT_TO_MPS
 
-a = HeadingMotion(
-    heading0_deg=90.0,
-    target_heading_deg=90.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=190.0 * KT_TO_MPS,
-    speed_max_mps=210.0 * KT_TO_MPS,
-)
-b = replace(a, speed_min_mps=195.0 * KT_TO_MPS, speed_max_mps=215.0 * KT_TO_MPS)
+a = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=190.0, speed_max_kt=210.0)
+b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=195.0, speed_max_kt=215.0)
 ```
 
 Add the per-aircraft bounds to obtain relative bounds: `80 + 120 = 200 m` for position and `1 + 1 = 2 knots` for residual velocity. Compare that position budget with a wider allowance of 400 m per aircraft:
@@ -172,23 +164,14 @@ If B climbs from the start at 1,000 ft/min or more, does not overshoot FL120 and
 For this [vertical-progress example](../examples/vertical_progress.py), declare the opposing motions and A's position relative to B:
 
 ```python
-from dataclasses import replace
-
 from geometric_safety import (
     HeadingMotion,
     certify_heading_separation,
     certify_heading_separation_with_vertical,
 )
-from geometric_safety.util import KT_TO_MPS
 
-a = HeadingMotion(
-    heading0_deg=270.0,
-    target_heading_deg=270.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=190.0 * KT_TO_MPS,
-    speed_max_mps=210.0 * KT_TO_MPS,
-)
-b = replace(a, heading0_deg=90.0, target_heading_deg=90.0)
+a = HeadingMotion.from_knots(heading0_deg=270.0, speed_min_kt=190.0, speed_max_kt=210.0)
+b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=190.0, speed_max_kt=210.0)
 relative_position_m = (60000.0, 0.0)
 horizon_s = 600.0
 ```
@@ -209,7 +192,8 @@ combined = certify_heading_separation_with_vertical(
     horizon_s=horizon_s,
     required_vertical_gap_fl=10.0,
 )
-print(f"guaranteed_progress: {combined.status}, lateral horizon={combined.lateral_horizon_s:.0f} s")
+lateral_s = combined.lateral_horizon_s
+print(f"guaranteed_progress: {combined.status}, lateral horizon={lateral_s:.0f} s")
 ```
 
 If the minimum progress cannot be guaranteed, use the lateral-only function for the full horizon instead:
@@ -239,7 +223,7 @@ Use the lateral-only call if the climb may start late, pause or reverse. A selec
 ## Apply the examples to your own data
 
 - Align positions and velocity directions to one starting time. Account for uncertainty introduced when aligning older observations.
-- Set speed bounds for the entire decision horizon, including turns and climbs. Use `KT_TO_MPS` to convert knots; distances are in metres and durations in seconds.
+- Set speed bounds for the entire decision horizon, including turns and climbs. Use `HeadingMotion.from_knots` for speeds in knots or `HeadingMotion` for m/s. Distances are in metres and durations in seconds.
 - Choose a horizon that covers the decision. The model follows one immediate, fixed-rate shortest turn and then straight flight; it does not follow later route turns. Reassess when instructions, bounds or starting states change.
 - For latitude/longitude inputs, check the local-plane approximation and its required error allowances for your operating region. See [coordinate frames](motion-models.md#coordinate-frames).
 

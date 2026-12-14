@@ -11,25 +11,38 @@ fixed-rate shortest turn and then stays at the target heading. Initial and
 target headings are in degrees clockwise from north. Turn rate is a
 nonnegative magnitude in degrees per second. The shortest signed heading
 difference determines direction, with a left turn at an exact 180-degree tie.
-Equal initial and target headings describe straight flight.
+For straight flight, set equal initial and target headings and a zero turn rate.
+
+The heading interface calculates with binary64 values (Python `float`).
+It accepts integers and real NumPy scalars that convert exactly. Boolean
+values raise `ValueError` even where a numeric zero is valid.
+Large integer headings are reduced modulo 360 before conversion. Inputs
+that would lose precision during conversion raise `ValueError`. In particular,
+rounding a target just below 180° to 180° can reverse a turn starting from
+north, and rounding down a required altitude gap can admit a smaller gap.
+Choose bounds that still cover the intended motion when expressed as floats.
 
 Each aircraft's horizontal speed can be any measurable profile between
-`speed_min_mps` and `speed_max_mps`. These bounds must hold throughout the
+`speed_min_mps` and `speed_max_mps`. `HeadingMotion.from_knots` converts
+the two absolute speed limits to m/s using 1852/3600. With this constructor
+you can omit the target and rate for straight flight. The bounds must hold throughout the
 requested horizon, including climb/descent changes and the straight
 continuation. No acceleration law is required. The heading law is prescribed
 independently of speed, so a turn whose rate changes with speed does not
 satisfy this model.
 
 The interface supports `turn_direction="shortest"`,
-`heading_law="fixed_rate"` and `turn_delay_s=0.0`. Other declarations return
-`unsupported`. Changing the target heading with zero turn rate also returns
-`unsupported`. These fields let adapters describe an unsupported case
-explicitly; they do not enable directed turns, route turns or response delays.
+`heading_law="fixed_rate"` and `turn_delay_s=0.0`. Both constructors accept
+these fields. A lateral check returns `unsupported` for a directed turn,
+route turn, speed-dependent turn, positive response delay or a change of
+heading with zero turn rate. If the altitude bands already suffice, a
+combined check can pass without evaluating lateral motion.
 
 ## Coordinate frames
 
-The geographic entry points are `certify_heading_separation_from_latlon` and
-`certify_heading_separation_with_vertical_from_latlon`. Both accept `a_lat`,
+The geographic entry points are `HeadingPair.from_latlon`,
+`certify_heading_separation_from_latlon` and
+`certify_heading_separation_with_vertical_from_latlon`. All accept `a_lat`,
 `a_lon`, `b_lat` and `b_lon` in degrees, with east-positive longitude, and use
 one shared conversion. Positions and motion descriptions must refer to the
 same starting time. `HeadingMotion` contains no position or frame origin, so
@@ -69,7 +82,7 @@ does not cover later projection or heading-frame error. The model is intended
 for local encounters; valid coordinates do not establish its accuracy.
 
 For callers that already have positions and headings in a common Cartesian
-east/north frame, `certify_heading_separation` and
+east/north frame, `HeadingPair`, `certify_heading_separation` and
 `certify_heading_separation_with_vertical` accept `relative_position_m`
 directly, with A minus B and east before north, in metres. The geographic
 functions perform the conversion and call these same solvers with the same
@@ -181,6 +194,15 @@ measurable speed changes. During the turn each projected heading is
 sinusoidal, so the integral can be split at its zeros. After the turn the
 integrand for that aircraft is constant.
 
+To see how [the code](../geometric_safety/_speed_profiles.py) evaluates
+this expression, write $c_i=(U_i+L_i)/2$ and $w_i=(U_i-L_i)/2$. Then
+$m_i(x)=c_i x-w_i|x|$ and $M_i(x)=c_i x+w_i|x|$. Both absolute-value
+terms therefore enter $q_n$ with a minus sign. Each aircraft contributes
+two integrals, of $g_i$ and of $|g_i|$. For $t$ beyond its turn end $\tau$,
+the straight leg adds $(t-\tau)g_i(\tau)$ and $(t-\tau)|g_i(\tau)|$
+respectively. Taking the absolute value after integrating would allow
+positive and negative contributions to cancel.
+
 On $[a,b]$, suppose $\ell_i \le g_i(s) \le h_i$. Both speed functions
 above are nondecreasing because the speeds are nonnegative. Hence
 $v_-=m_A(\ell_A)-M_B(h_B)$ and $v_+=m_A(h_A)-M_B(\ell_B)$ bound the
@@ -216,9 +238,11 @@ The initial enclosure adds these contributions to the speed-profile envelopes. T
 `result.inflation_m` reports the threshold increase for the initial enclosure check. For an
 unsupported declaration it is zero because no certificate is attempted.
 
-The heading bound applies at every instant. A tolerance on the final heading
-or on turn rate alone does not establish it. Bounds must describe the same
-reference frame and velocity decomposition as the declared motion.
+The heading bound applies at every instant. An initial heading error of
+one degree can change a left turn from 000° to 180° into a right turn
+from 001° to 180°. The resulting directions can differ by nearly 180°
+during the manoeuvre. A tolerance on the target or turn rate alone is
+also insufficient. Use bounds in the same frame as the declared motion.
 
 Common additive drift cancels from relative velocity. Differential wind can
 be included through a valid relative-velocity bound, but that bound does not
@@ -250,19 +274,45 @@ requires a separate calculation.
 
 When the directional speed-profile check establishes separation, `profile_min_distance_lower_bound_m` gives its lower bound on distance over the whole lateral horizon, after the declared additional displacement errors. `profile_bound_interval_s` identifies the interval with the smallest computed bound; it is not a closest-approach interval. Both fields are `None` for results from the initial enclosure check and for unresolved or unsupported queries. The retained `base_` diagnostics and `inflation_m` still describe the initial enclosure and may not establish separation on their own.
 
+## Prediction intervals
+
+`HeadingPair.check(t)` uses the same calculation as the corresponding
+single-call function. The relative position and any verified vertical
+resolution time are fixed when the pair is created. All horizons start
+at the same instant.
+
+Supply an integer `steps` between 1 and `2**53` and a finite positive
+`step_s`. The final endpoint must be finite. The mask has one entry per step.
+
+For a grid with step duration $s$, `relevance_mask` first checks the entire
+horizon. An unsupported result retains every interval. For an unresolved
+result it searches for a shorter prefix by bisection. Once vertical separation
+caps the lateral horizon, every later endpoint requires the same lateral
+check, so the search skips those repeated evaluations.
+A successful check through $ks$ covers every interval $[is,(i+1)s]$ with
+$0\le i<k$. Only such a check can mark the first $k$ entries `False`.
+The implementation rounds an interval end upwards if the product of the
+index and the supplied binary64 duration rounded down.
+
+The search may miss a longer certifiable prefix. In particular, a change
+of horizon can affect which directions the finite solver tries. This can
+leave extra intervals marked `True` but cannot justify skipping an
+unchecked interval. All entries from the first retained interval onwards
+remain `True`, even if the aircraft subsequently diverge. See the
+[overtaking example](../README.md#filter-prediction-intervals).
+
 ## Numerical limits
 
 The enclosure and geometric arguments use exact real arithmetic. The
-implementation uses floating-point arithmetic with an empirical `1e-6 m`
-guard. It does not provide validated interval arithmetic or a proved bound
-on accumulated rounding error. A `certified_safe` status inherits this
-numerical limitation as well as the caller's motion assumptions. The margin
-applies to straight and turning checks, including zero-length horizons.
+floating-point implementation uses two separate acceptance margins.
+
+- The initial enclosure check requires `1e-6 m` of clearance beyond the inflated threshold, including for straight flight and zero-length horizons.
+- The direct speed-profile check requires 25 m beyond the requested separation after accounting for the declared errors. This matches the exclusion band in the high-precision validation. The reported lower bound includes the errors and leaves the 25 m margin for the comparison.
+
+Neither margin is a proved bound on accumulated rounding error.
 When a computed lower bound is within a rounding step of the guarded
 threshold, the decision can depend on whether the compiler combines a
 multiplication and subtraction into one operation.
-
-The directional speed-profile refinement requires a further 25 m of clearance, matching the exclusion band used in its independent high-precision validation. This is an additional acceptance requirement; it is not included in the reported distance bound and does not constitute a proved rounding-error bound. The same input-domain restrictions apply to both calculations.
 
 Hull construction uses a shared monotone-chain algorithm with filtered
 orientation signs and an exact expansion fallback for ambiguous signs. If
@@ -306,7 +356,92 @@ checks. A scalar distance bound handles easy intervals, and projected-motion
 bounds along separating directions can certify additional intervals before
 subdivision.
 
-The optional `turn_speed_schedule_uncertainty_kt` limits the difference between each in-turn speed and the constant speed flown after the turn. Both must lie in the declared speed interval. For example, with a nominal speed of 250 kt, a range of 220–280 kt and a 10 kt allowance, an aircraft that maintains 270 kt after the turn may fly at 260–280 kt during it. Use `certify_heading_separation` when speed may vary throughout the horizon.
+The optional `turn_speed_schedule_uncertainty_kt` limits the difference between each speed during the executed turn and the single constant speed flown before and after it. All speeds must lie in the declared interval. With a range of 220–280 kt and a 10 kt allowance, an aircraft maintaining 270 kt outside the turn may fly at 260–280 kt during it. Use `HeadingPair` when speed may vary throughout the horizon.
+
+`turn_delay_max_s` bounds the time before the turn starts. The turn then follows the same direction to the same absolute target, at the nominal rate multiplied by $1+e$ for a fixed error $|e|\le E<1$. Supply $E$ as `turn_rate_error_max`. A separate direction error of at most $\varepsilon$ radians throughout the motion contributes at most $U\varepsilon$ to `eta_rate_mps` for an aircraft of maximum speed $U$.
+
+<details>
+<summary>Why the speed, delay and rate allowances can be combined</summary>
+
+Consider one aircraft at time $t>0$. Its nominal turn sweeps $\theta>0$
+radians at rate $\omega>0$ and lasts $\tau=\theta/\omega$. Write $u(r)$
+for its nominal unit direction, held fixed after $\tau$. Speeds lie in
+$[L,U]$ and differ from the speed $v_0$ outside the turn by at most $\delta$.
+All quantities in this derivation use metres and seconds.
+
+**Removing the delay.** For an actual delay $d$, put $s=\max(0,t-d)$.
+Shift the executed speed profile left by $d$ and fill $[s,t]$ with $v_0$.
+Compare the actual displacement with this shifted profile $v$ on the nominal
+heading. Over $[0,s]$ only the turn rates differ. The remaining difference
+is $v_0\int_s^t (u(0)-u(r))\,dr$. Its norm is at most
+
+$$
+U\min(\omega d,\theta)\min(t,\tau+d).
+$$
+
+Indeed, the integration length is at most $\min(t,d)$ and the direction
+difference is at most $\min(\omega t,\theta)$. Their product is at most
+both $t\min(\omega d,\theta)$ and $d\theta$, with
+$d\theta\le(\tau+d)\min(\omega d,\theta)$. Increasing $d$ to the declared
+limit preserves the bound.
+
+**Choosing a constant speed for each time $t$.** Put $a=\min(t,\tau)$
+and $\alpha=\omega a$. For $\theta\le\pi/2$, project the displacement
+onto $b=\int_0^t u(r)\,dr$. The speed matching this projection is an average
+with nonnegative weights $b\cdot u(r)$ and therefore belongs to $[L,U]$.
+Only the perpendicular component remains. The constant part $v_0 b$ has
+none. If $b$ makes angle $\gamma\in[0,\alpha]$ with the initial direction,
+the contribution up to $a$ has magnitude at most
+
+$$
+\frac{\delta}{\omega}\int_0^\alpha |\sin(z-\gamma)|\,dz
+=\frac{\delta}{\omega}(2-\cos\gamma-\cos(\alpha-\gamma))
+\le \frac{\delta}{\omega}(1-\cos\alpha).
+$$
+
+The maximum occurs at either endpoint because $1-\cos z$ is convex on
+$[0,\pi/2]$.
+
+For $\theta>\pi/2$ use the mean speed $\bar v$ over $[0,t]$. Subtract
+$u(a)$ inside the displacement integral against $v-\bar v$, whose integral
+is zero. The straight leg then contributes nothing, even if the executed
+turn lasts longer. Integrating the chord length over the turn gives the bound
+
+$$
+\min(U-L,2\delta)\frac{4(1-\cos(\alpha/2))}{\omega}.
+$$
+
+**Allowing for the actual turn rate.** The rate allowance is
+$UE\theta\min(t,\tau/k)$ with $k=1-E$. Before $\tau$ the angular difference
+is at most $E\omega r$. If $s\le\tau$, its integral times $U$ fits the
+allowance and the shifted profile is constant beyond $\tau$.
+
+Otherwise let $x=\min(s,\tau/k)-\tau$. After $\tau$ the directions can
+differ by at most $E\theta$ for up to $x$ seconds. The total displacement
+error due to the rate is therefore at most $UE\theta(\tau/2+x)$.
+Since $\tau+x\le\min(t,\tau/k)$, at least $UE\theta\tau/2$ remains.
+
+For $\theta\le\pi/2$, a slower turn can also leave up to $x$ seconds of
+speed variation on the nominal straight leg. Let $h=\theta/2$ and let
+$\beta\in[0,h]$ be the angle between $b$ and the final direction. The
+turn integral has length $c=\tau\operatorname{sinc}(h)\le\tau$ and points
+halfway through the sweep. Its component perpendicular to $b$ cancels that
+of the straight leg, so
+
+$$
+(t-\tau)\sin\beta=c\sin(h-\beta)\le\tau(h-\beta).
+$$
+
+Adding $\tau\sin\beta\le\tau\beta$ gives $t\sin\beta\le\tau h$.
+Since $x\le E(\tau+x)\le Et$ and $|v-v_0|\le U$, the remaining transverse
+displacement is bounded by $Ux\sin\beta\le UE\theta\tau/2$.
+This fits the unused rate allowance. Adding the two aircraft's bounds
+covers the relative displacement. Each term is nondecreasing in $t$, with
+the choice of speed bound fixed by the total sweep $\theta$. Its value at
+the right endpoint therefore covers the whole interval, even though the
+matching constant speed may change with $t$.
+
+</details>
 
 ## Vertical filtering
 
@@ -451,8 +586,8 @@ and time diagnostics describe only the interval actually checked.
 
 Unlike the existing combined functions, this interface rejects negative
 minimum rates, negative gaps and negative or non-integer rounding steps.
-A zero minimum guarantees no vertical progress. It can still certify bands
-that are separated initially. Flight levels describe exact levels within
+With a zero minimum the check cannot assume any vertical progress. It can
+still certify bands that are separated initially. Flight levels describe exact levels within
 the model; there is no altitude-error allowance in this interface.
 
 If the vertical calculation cannot supply a verified, representable time,

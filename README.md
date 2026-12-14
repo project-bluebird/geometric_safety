@@ -1,62 +1,62 @@
 # geometric_safety
 
-Check whether two aircraft remain laterally separated throughout a chosen horizon, given their positions, heading instructions and speed bounds. A successful check allows a caller to exclude that pair from further lateral conflict checking for the stated motion and horizon. Otherwise, the pair remains for further assessment.
+When simulating air traffic, checking positions at regular time steps can miss a loss of separation. Two aircraft can be 600 m apart at successive samples and meet in between. `geometric_safety` checks the whole interval. You can use it to filter candidate heading instructions or to decide which aircraft pairs need a more detailed conflict check.
 
-For heading instructions, use `HeadingMotion` and `certify_heading_separation_from_latlon`. Each aircraft either maintains its heading or makes one immediate, constant-rate shortest turn and then maintains the target heading. Its speed may vary anywhere within its declared interval throughout the horizon, including during climb or descent. The caller must establish that these motion assumptions and bounds hold.
+Use `HeadingMotion` to describe each aircraft and `HeadingPair` to [check an instruction](#check-a-heading-instruction) or [filter prediction intervals](#filter-prediction-intervals). Each aircraft either maintains its heading or makes one immediate, constant-rate shortest turn and then maintains the target heading. Its speed may vary anywhere within its declared interval throughout the horizon, including during climb or descent. The caller must ensure these motion assumptions and bounds hold.
 
-The existing lateral and combined lateral/vertical functions remain available. See [migrating existing calls](#migrating-existing-calls) for their relationship to the heading interface.
-
-The [practical usage guide](docs/usage-guide.md) walks through heading filtering, uncertainty bounds and a climb, with diagrams and runnable examples.
+The [illustrated guide](docs/usage-guide.md) covers heading choices, uncertainty bounds and a climb. The [model reference](docs/motion-models.md) gives the assumptions and derivations. Existing callers can [compare the interfaces](#migrating-existing-calls).
 
 ## Installation
 
-This revision supports Python 3.13. The project's supported Python range in `pyproject.toml` must also be compatible with that restriction:
+Use Python 3.13 and the checkout that contains these examples. The `v0.4.1` release predates `HeadingPair`. From the repository root, try the [overtaking example](#filter-prediction-intervals) with [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv run --locked --no-dev python -m examples.relevance_mask
+```
+
+The first call can take several seconds while Numba compiles the solver. You should see `Skip the first 168 seconds.`
+
+To use this checkout in an adjacent project, run `uv add ../geometric_safety` in that project. Its `pyproject.toml` must specify a compatible Python range.
 
 ```toml
 [project]
 requires-python = ">=3.13,<3.14"
 ```
 
-In a Python 3.13 project, install the library from GitHub with uv:
+For a published revision, replace `<commit>` with the full Git commit that accompanies the examples you are using.
 
 ```bash
-uv add git+https://github.com/project-bluebird/geometric_safety.git
+uv add "git+https://github.com/project-bluebird/geometric_safety.git@<commit>"
 ```
 
-Keep `uv.lock` with your project to record the exact revision. To use a local checkout instead, run `uv add ../geometric_safety` from the adjacent project. To run the examples in this repository, run `uv sync --locked` at its root.
+Keep `uv.lock` with your project. For a local path dependency, record the checkout revision separately.
 
 ## Check a heading instruction
 
 Aircraft A starts about 20 km west and 20 km north of B. It turns from north to north-east at 1.5 degrees per second, completing the turn after 30 seconds. B maintains an easterly heading. We require 5 nautical miles of separation for the next 120 seconds. The speed bounds below apply during the turn and the subsequent straight flight.
 
 ```python
-from geometric_safety import HeadingMotion, certify_heading_separation_from_latlon
+from geometric_safety import HeadingMotion, HeadingPair
 
-a = HeadingMotion(
+a = HeadingMotion.from_knots(
     heading0_deg=0.0,
     target_heading_deg=45.0,
     turn_rate_deg_s=1.5,
-    speed_min_mps=140.0,
-    speed_max_mps=160.0,
+    speed_min_kt=270.0,
+    speed_max_kt=310.0,
 )
-b = HeadingMotion(
-    heading0_deg=90.0,
-    target_heading_deg=90.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=130.0,
-    speed_max_mps=150.0,
-)
+b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=250.0, speed_max_kt=290.0)
 
-result = certify_heading_separation_from_latlon(
+pair = HeadingPair.from_latlon(
+    a,
+    b,
     a_lat=51.18,
     a_lon=-1.29,
     b_lat=51.0,
     b_lon=-1.0,
-    a=a,
-    b=b,
     separation_threshold_m=5.0 * 1852.0,
-    horizon_s=120.0,
 )
+result = pair.check(horizon_s=120.0)
 
 if result.status == "certified_safe":
     print("Pair passes the lateral separation check.")
@@ -70,7 +70,9 @@ Output:
 Pair passes the lateral separation check.
 ```
 
-Both positions must refer to the same starting time. Latitude and longitude are in degrees, with east-positive longitude. The library converts them to one local east/north frame centred on A and handles the relative-position sign. Headings are degrees clockwise from north, turn rate is a nonnegative magnitude in degrees per second, and speed is in metres per second. The check covers the whole interval from zero to `horizon_s`, including the turn itself.
+Both positions must refer to the same starting time. Latitude and longitude are in degrees, with east-positive longitude. The library converts them to a local east/north frame centred on A. Headings are degrees clockwise from north. Supply a positive turn rate in degrees per second for a heading change. The check covers the whole interval from zero to `horizon_s`, including the turn itself.
+
+`HeadingMotion.from_knots` takes absolute lower and upper speeds in knots. Omit the target for straight flight. For speeds in m/s, use `HeadingMotion` directly, setting the target equal to the initial heading and the rate to zero for straight flight. The single-call function `certify_heading_separation_from_latlon` accepts the same lateral inputs and a horizon.
 
 The heading and speed together describe a horizontal velocity. For motion over the ground, use track and ground speed if the track follows the prescribed turn. If you use aircraft heading and true airspeed, account for [differential wind](docs/motion-models.md#deviation-bounds) and any other departures from the model.
 
@@ -80,10 +82,10 @@ This example assumes no additional position or velocity error. Optional [deviati
 
 ### Positions already in a local frame
 
-Use `certify_heading_separation` when your application already supplies positions and headings in one Cartesian frame. Pass **A minus B**, with east first and north second, in metres. For example, two aircraft maintaining the same heading and speed keep their initial separation:
+When both positions and headings use one Cartesian frame, pass **A minus B**, east first and north second, in metres. For example, two aircraft maintaining the same heading and speed keep their initial separation.
 
 ```python
-from geometric_safety import HeadingMotion, certify_heading_separation
+from geometric_safety import HeadingMotion, HeadingPair
 
 motion = HeadingMotion(
     heading0_deg=0.0,
@@ -92,14 +94,13 @@ motion = HeadingMotion(
     speed_min_mps=150.0,
     speed_max_mps=150.0,
 )
-result = certify_heading_separation(
+pair = HeadingPair(
+    motion,
+    motion,
     relative_position_m=(-20_000.0, 20_000.0),
-    a=motion,
-    b=motion,
     separation_threshold_m=5.0 * 1852.0,
-    horizon_s=120.0,
 )
-print(result.status)
+print(pair.check(horizon_s=120.0).status)
 ```
 
 ```text
@@ -108,75 +109,96 @@ certified_safe
 
 ## Use the result
 
+Without vertical inputs, a pass covers lateral separation throughout the horizon. With [vertical separation](#include-vertical-separation) enabled, the pair must meet at least one of the two separation requirements at every instant. The aircraft can pass through the same horizontal position once their altitude bands are sufficiently far apart.
+
 | `result.status` | Meaning | Caller action |
 | --- | --- | --- |
-| `certified_safe` | Separation passes for the declared motion class over the whole horizon. | The pair may be excluded from further lateral checking for that query. |
+| `certified_safe` | Separation holds under the declared motion assumptions and [numerical limits](docs/motion-models.md#numerical-limits). | The pair may be excluded from further checking for that query. |
 | `unresolved` | The calculation did not establish separation. This includes possible conflicts, conservative rejection and inputs outside the numerical domain. | Retain the pair for further checking. |
 | `unsupported` | The declared motion is outside the heading interface's contract. | Use a method that covers that motion. |
 
-Check `result.status` explicitly. `if result:` only tests the result object and does not test separation. Malformed numeric inputs, such as a negative horizon or reversed speed bounds, raise `ValueError`.
+Check `result.status == "certified_safe"` explicitly. Using `if result:` raises `TypeError` for both kinds of heading result. A negative horizon, reversed speed bounds or a [lossy input conversion](docs/motion-models.md#prescribed-heading-motion) raises `ValueError`.
 
-`result.reason` explains the outcome. The solver first checks a constant-speed enclosure enlarged to cover the declared speed variation and errors; `result.inflation_m` reports that enlargement. If needed, it then checks the speed profiles directly and reports a separate `profile_min_distance_lower_bound_m` over the whole lateral horizon. The `base_` diagnostics describe the initial constant-speed enclosure. None of these fields gives an executed aircraft's closest-approach time or the time at which separation is first lost. See [diagnostics](docs/motion-models.md#diagnostics) before using those fields.
+`result.reason` explains the outcome. For lateral checks, `HeadingAssuranceResult.inflation_m` reports the allowance for speed variation and errors in the initial check. A second calculation can still certify separation when that allowance is too large. The [diagnostics](docs/motion-models.md#diagnostics) describe each calculation separately. They cannot tell you when the aircraft will first lose separation.
 
-For predictions at regular time steps, the [relevance mask example](examples/relevance_mask.py) shows how to skip only complete intervals covered by a separation check. Run it with `uv run python -m examples.relevance_mask`.
+## Filter prediction intervals
+
+For predictions at regular time steps, `pair.relevance_mask` returns one Boolean per interval. **True means keep the interval for further checking.** Only a continuous separation check from the initial state can remove intervals.
+
+In this [overtaking example](examples/relevance_mask.py), the aircraft start 12 NM apart. At the fastest possible closure of 120 kt, they can reach the 6 NM minimum after three minutes, well before closest approach.
+
+```python
+from geometric_safety import HeadingMotion, HeadingPair
+
+follower = HeadingMotion.from_knots(heading0_deg=0, speed_min_kt=300, speed_max_kt=370)
+leader = HeadingMotion.from_knots(heading0_deg=0, speed_min_kt=250, speed_max_kt=350)
+pair = HeadingPair(
+    follower,
+    leader,
+    relative_position_m=(0.0, -12.0 * 1852.0),
+    separation_threshold_m=6.0 * 1852.0,
+)
+mask = pair.relevance_mask(steps=60, step_s=12.0)
+print((~mask).sum())  # 14 complete intervals can be skipped
+```
+
+Entry zero covers 0 to 12 seconds. The interval from 168 to 180 seconds stays in the mask because it ends at the separation threshold. All later intervals stay in too, even after the aircraft pass. The first retained interval tells you where to resume checking. It need not contain a loss of separation.
+
+Every check starts at the pair's original time. You can reuse a pair for different horizons or grids. Construct a new pair when either aircraft's state changes. See [prediction intervals](docs/motion-models.md#prediction-intervals) for how the search covers the skipped time.
 
 ## Include vertical separation
 
-Use `certify_heading_separation_with_vertical_from_latlon` to include current and selected flight levels and a guaranteed minimum climb/descent rate. It determines when vertical separation suffices and checks lateral separation only until that time. If vertical separation cannot be established, it checks the full requested horizon.
+Supply `vertical=VerticalSeparation(...)` when creating a pair to include current and selected flight levels and a guaranteed minimum climb/descent rate. Both `check` and `relevance_mask` use the verified time from which vertical separation suffices. If no such time is available, the full lateral check is required.
 
 Here the aircraft approach head-on from about 60 km apart. A maintains FL100 while B climbs from FL100 to FL120 at no less than 1,000 ft/min. The requested horizon is ten minutes, but the altitude bands separate after one minute.
 
 ```python
-from geometric_safety import HeadingMotion, certify_heading_separation_with_vertical_from_latlon
+from geometric_safety import HeadingMotion, HeadingPair, VerticalSeparation
 
-a = HeadingMotion(
-    heading0_deg=270.0,
-    target_heading_deg=270.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=95.0,
-    speed_max_mps=105.0,
-)
-b = HeadingMotion(
-    heading0_deg=90.0,
-    target_heading_deg=90.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=95.0,
-    speed_max_mps=105.0,
-)
-result = certify_heading_separation_with_vertical_from_latlon(
-    a_lat=51.0,
-    a_lon=-0.15,
-    b_lat=51.0,
-    b_lon=-1.0,
-    a=a,
-    b=b,
+a = HeadingMotion.from_knots(heading0_deg=270, speed_min_kt=190, speed_max_kt=210)
+b = HeadingMotion.from_knots(heading0_deg=90, speed_min_kt=190, speed_max_kt=210)
+levels = VerticalSeparation(
     a_current_fl=100.0,
     a_selected_fl=100.0,
     b_current_fl=100.0,
     b_selected_fl=120.0,
     minimum_vertical_rate_fpm=1000.0,
-    separation_threshold_m=5.0 * 1852.0,
     required_vertical_gap_fl=10.0,
-    horizon_s=600.0,
 )
-print(result.status, result.vertical_resolution_time_s, result.lateral_horizon_s)
+pair = HeadingPair.from_latlon(
+    a,
+    b,
+    a_lat=51.0,
+    a_lon=-0.15,
+    b_lat=51.0,
+    b_lon=-1.0,
+    separation_threshold_m=5.0 * 1852.0,
+    vertical=levels,
+)
+result = pair.check(horizon_s=600.0)
+print(result.status, levels.resolution_time_s)
 ```
 
 Output:
 
 ```text
-certified_safe 60.0 60.0
+certified_safe 60.0
 ```
 
-Check `result.status` as above. `result.lateral_result` contains the lateral result and its diagnostics over `result.lateral_horizon_s`. It is `None` when the altitude bands are already separated and no lateral check is needed. `result.vertical_resolution_time_s` is `None` when no usable vertical resolution time was established.
+With vertical inputs, `pair.check` returns a `CombinedHeadingAssuranceResult`. Its `lateral_result` contains the diagnostics over `lateral_horizon_s` and is `None` when the altitude bands are already separated. In typed code, use `isinstance(result, CombinedHeadingAssuranceResult)` before accessing these fields. Both result types expose `status` and `reason`.
 
-The supplied rate is a shared nonnegative minimum. Rates may differ and vary above it. Each aircraft must progress towards its selected level immediately, without overshoot, and remain there on arrival. A zero minimum guarantees no progress, although already separated altitude bands still suffice. The horizontal speed bounds must cover any climb/descent speed changes during the lateral check. See [vertical filtering](docs/motion-models.md#vertical-filtering) for the altitude-band argument and rounding options.
+Both aircraft must meet the stated minimum rate until they reach their selected levels, without overshooting, and then hold those levels. With a zero minimum the check cannot assume any vertical progress. The horizontal speed bounds must cover any speed changes during the climb or descent. See [vertical filtering](docs/motion-models.md#vertical-filtering) for the altitude-band calculation.
 
-Before shortening the lateral horizon, the heading interface independently verifies that the unrounded altitude bands meet the requested vertical gap. The returned time may be moved later to satisfy that check.
+By default the calculation rounds the band edges towards one another in steps of 10 flight levels. If A stays at FL175 and B descends from FL175 to FL155 at a minimum of 1,000 ft/min, a 10-level gap takes 90 seconds to verify, or 60 seconds with `vertical_rounding_fl=0`. The unrounded bands must always meet the requested gap.
 
-For positions already in a common Cartesian frame, use `certify_heading_separation_with_vertical` with `relative_position_m` in place of the four latitude/longitude arguments. All other inputs and result fields are the same.
+For lateral checks alone, omit `vertical`. Setting `required_vertical_gap_fl=0` allows aircraft at the same level to pass the vertical check.
+
+For a single call, `certify_heading_separation_with_vertical` and `certify_heading_separation_with_vertical_from_latlon` take the flight levels and rate as individual keyword arguments.
 
 ## Migrating existing calls
+
+<details>
+<summary>Compare the constant-speed functions and the heading interface, including units and return values</summary>
 
 The existing functions retain their call signatures and tuple return shapes:
 
@@ -224,22 +246,15 @@ The following call uses the same positions and speed endpoints, allowing the spe
 
 ```python
 from geometric_safety import HeadingMotion, certify_heading_separation_from_latlon
-from geometric_safety.util import KT_TO_MPS
 
-a = HeadingMotion(
+a = HeadingMotion.from_knots(
     heading0_deg=0.0,
     target_heading_deg=45.0,
     turn_rate_deg_s=1.5,
-    speed_min_mps=(300.0 - 20.0) * KT_TO_MPS,
-    speed_max_mps=(300.0 + 20.0) * KT_TO_MPS,
+    speed_min_kt=280.0,
+    speed_max_kt=320.0,
 )
-b = HeadingMotion(
-    heading0_deg=90.0,
-    target_heading_deg=90.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=(280.0 - 20.0) * KT_TO_MPS,
-    speed_max_mps=(280.0 + 20.0) * KT_TO_MPS,
-)
+b = HeadingMotion.from_knots(heading0_deg=90.0, speed_min_kt=260.0, speed_max_kt=300.0)
 
 result = certify_heading_separation_from_latlon(
     a_lat=51.0,
@@ -265,7 +280,7 @@ The matching decisions in this example do not imply equivalence of the two motio
 | Existing input or return value | Heading interface |
 | --- | --- |
 | Latitude and longitude | The same `a_lat`, `a_lon`, `b_lat`, `b_lon` inputs on the `_from_latlon` functions |
-| Nominal speed and uncertainty in knots | Each aircraft's absolute `speed_min_mps` and `speed_max_mps` |
+| Nominal speed and uncertainty in knots | Absolute `speed_min_kt` and `speed_max_kt` for each aircraft using `HeadingMotion.from_knots` |
 | `a_turn_rate_deg_sec`, `b_turn_rate_deg_sec` | Each aircraft's `turn_rate_deg_s` |
 | `projection_time_s` | `horizon_s` |
 | `turn_speed_schedule_uncertainty_kt` | Speed-variation enclosure calculated from the declared speed intervals |
@@ -274,24 +289,21 @@ The matching decisions in this example do not imply equivalence of the two motio
 
 ### Fixed headings and asymmetric speed bounds
 
-For straight flight, set the target equal to the initial heading and the turn rate to zero. The library handles the reachable geometry internally; there is no need to construct or pass a velocity hull.
+For straight flight, omit the target when using `HeadingMotion.from_knots`. The library constructs the reachable hull internally.
 
 If an existing caller uses separate lower and upper speed allowances, convert them to absolute bounds. For example, 300 knots with allowances of 25 knots below and 50 knots above becomes:
 
 ```python
 from geometric_safety import HeadingMotion
-from geometric_safety.util import KT_TO_MPS
 
 nominal_kt = 300.0
 lower_allowance_kt = 25.0
 upper_allowance_kt = 50.0
 
-a = HeadingMotion(
+a = HeadingMotion.from_knots(
     heading0_deg=90.0,
-    target_heading_deg=90.0,
-    turn_rate_deg_s=0.0,
-    speed_min_mps=max(0.0, nominal_kt - lower_allowance_kt) * KT_TO_MPS,
-    speed_max_mps=(nominal_kt + upper_allowance_kt) * KT_TO_MPS,
+    speed_min_kt=max(0.0, nominal_kt - lower_allowance_kt),
+    speed_max_kt=nominal_kt + upper_allowance_kt,
 )
 ```
 
@@ -313,15 +325,21 @@ Every nonzero instructed turn is retained. The constants `TURN_HEADING_EPS_DEG` 
 
 Legacy nominal speeds, speed-uncertainty widths, thresholds and horizons must be finite and nonnegative. Invalid values and lateral queries outside the numerical domain return `False` with unavailable distance/time diagnostics. Always inspect the decision before using the diagnostics. For turning queries, the legacy distance/time pair is not a guaranteed continuous-time minimum.
 
+</details>
+
 ## Model and numerical details
 
 The [motion-model reference](docs/motion-models.md) explains the speed-profile enclosure, optional deviation bounds, diagnostics and numerical limits. It also covers the existing constant-speed core and vertical filtering.
 
 The [numerical validation and timing guide](paper/validation.md) gives the independent reference assumptions, fixed inputs and package comparison commands. The first call may compile Numba kernels; benchmark repeated calls after compilation when measuring steady-state query cost.
 
+## Help and contributions
+
+Use [GitHub Issues](https://github.com/project-bluebird/geometric_safety/issues) for questions and problem reports. The [contribution guide](CONTRIBUTING.md) explains how to share a reproducible encounter and propose a change.
+
 ## Development and tests
 
-GitHub Actions runs formatting, linting, both Python type checkers, frontend checks, the full Python suite and real Chromium tests on pull requests and pushes to `main`. CI uses Python 3.13 on Ubuntu with locked dependencies.
+GitHub Actions runs formatting, linting, both Python type checkers, frontend checks, the full Python suite and Chromium tests on pull requests and pushes to `main`. It also installs the wheel in a separate environment and runs the overtaking example outside the checkout. CI uses Python 3.13 on Ubuntu with locked dependencies.
 
 `tests/test_usage_examples.py` runs the guide examples and checks their documented output. Regenerate the guide's figures with `uv run python -m scripts.render_usage_figures`.
 
@@ -382,4 +400,6 @@ uv run --locked python -m scripts.benchmark_relevant_aircraft --random-cases 500
 
 The `fixed_time_evals_py` column counts hull samples in the solver's Python control flow, with compiled geometry helpers. It can differ from the compiled path near floating-point decision boundaries. Decisions, diagnostics and timings come from the compiled solver.
 
-See [numerical validation and timing](paper/validation.md) for comparisons between package versions, and [paper reproduction](paper/README.md) for the figure and numerical-check scripts. An interactive geometry walkthrough is also available in [`relative_aircraft_projection_walkthrough.ipynb`](relative_aircraft_projection_walkthrough.ipynb).
+To check the library against the 873 heading instructions in the [AIAA AVIATION 2027 study](paper/aviation_2027_abstract/README.md#reproduction), run `uv run --locked python -m paper.aviation_2027_abstract.summarise_results`. The study includes the saved inputs and an option to recompute the high-precision reference.
+
+See [numerical validation and timing](paper/validation.md) for comparisons between package versions, and [paper reproduction](paper/README.md) for the other studies. An interactive geometry walkthrough is also available in [`relative_aircraft_projection_walkthrough.ipynb`](relative_aircraft_projection_walkthrough.ipynb).

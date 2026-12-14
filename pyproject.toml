@@ -10,10 +10,13 @@ dependencies = [
 description = "Geometric reachability-based safety filtering for air traffic control"
 license = "MIT"
 name = "geometric_safety"
+readme = "README.md"
 requires-python = ">=3.13,<3.14"
 version = "0.4.1"
 
 [project.urls]
+Documentation = "https://github.com/project-bluebird/geometric_safety#readme"
+Issues = "https://github.com/project-bluebird/geometric_safety/issues"
 Repository = "https://github.com/project-bluebird/geometric_safety"
 
 [dependency-groups]

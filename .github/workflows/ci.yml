@@ -52,6 +52,16 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Check frontend types
         run: npm run check:frontend
+      - name: Run the prediction example against the installed wheel
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/consumer"
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          uv sync --locked --no-dev --no-install-project
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --no-deps "$RUNNER_TEMP"/wheels/*.whl
+          cd "$RUNNER_TEMP"
+          output=$("$UV_PROJECT_ENVIRONMENT/bin/python" -I "$GITHUB_WORKSPACE/examples/relevance_mask.py")
+          echo "$output"
+          test "$output" = "Skip the first 168 seconds."
 
   python-tests:
     name: Python tests (${{ matrix.suite }})
