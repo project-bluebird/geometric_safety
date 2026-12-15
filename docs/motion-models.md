@@ -74,11 +74,11 @@ Consider one aircraft over a time `t > 0`. Let `v` denote its speed, `u` its
 unit heading vector, and `rho` the difference between its maximum and
 minimum speeds. Subtracting the displacement at the mean speed gives
 
-$$
+```math
 \int_0^t (v(s)-\bar v)u(s)\,ds =
 \frac{1}{t} \int_0^t \int_0^s
-(v(s)-v(r))(u(s)-u(r))\,dr\,ds .
-$$
+(v(s)-v(r))(u(s)-u(r))\,dr\,ds.
+```
 
 Expanding the product and using symmetry gives the identity. It is useful
 because the speed difference is at most `rho`, and times on the same
@@ -97,10 +97,10 @@ The implementation uses the equivalent expression below to avoid
 cancellation for small sweeps. Here `f = a / t` and `sinc(x) = sin(x) / x`,
 with `sinc(0) = 1`.
 
-$$
+```math
 E(t) = \frac{\rho a\theta}{2}
-\left(\frac{f}{3} + (1-f)\operatorname{sinc}^2(\theta/4)\right).
-$$
+\left(\frac{f}{3} + (1-f)\,\mathrm{sinc}^2(\theta/4)\right).
+```
 
 During the turn this reduces to `rho omega t² / 6`. After the turn,
 `a` and `theta` are fixed and `f` decreases. The bound continues to
@@ -115,9 +115,9 @@ constant-speed intervals. At any time $t \le T$, the two mean speeds give a
 point in $H(t)$, even though these means can change with $t$. By the triangle
 inequality, the actual relative position $r(t)$ satisfies
 
-$$
-\|r(t)\| \ge \operatorname{dist}(0,H(t)) - E_A(T) - E_B(T) - P(T),
-$$
+```math
+\|r(t)\| \ge \mathrm{dist}(0,H(t)) - E_A(T) - E_B(T) - P(T),
+```
 
 where $P(T)$ covers the [additional errors](#deviation-bounds). This is why
 the first check adds both displacement bounds and the error allowance to
@@ -134,16 +134,16 @@ For an inconclusive turn, a second check can avoid the mean-speed allowance.
 Fix a unit direction $n$ and write $g_i(s)=n\cdot u_i(s)$ for each aircraft's
 projected heading. With speed limits $L_i,U_i$, define
 
-$$
+```math
 m_i(x)=\min(L_i x,U_i x),\qquad M_i(x)=\max(L_i x,U_i x).
-$$
+```
 
 Before additional errors, the smallest attainable projection of A minus B is
 
-$$
+```math
 q_n(t)=n\cdot r_0+\int_0^t
 \big[m_A(g_A(s))-M_B(g_B(s))\big]\,ds.
-$$
+```
 
 The speed choices are independent. A takes its lower speed when its
 projection is positive and its upper speed when negative. B does the
@@ -166,12 +166,12 @@ above are nondecreasing because the speeds are nonnegative. Hence
 $v_-=m_A(\ell_A)-M_B(h_B)$ and $v_+=m_A(h_A)-M_B(\ell_B)$ bound the
 derivative of $q_n$ from below and above. Integrating from each end gives
 
-$$
+```math
 q_n(t)\ge\max\{q_n(a)+v_-(t-a),\ q_n(b)-v_+(b-t)\}.
-$$
+```
 
 The minimum of the right-hand side occurs at an endpoint or where the
-lines intersect inside the interval. Since $\|r(t)\|\ge n\cdot r(t)$,
+lines intersect inside the interval. Since $`\|r(t)\|\ge n\cdot r(t)`$,
 subtracting $P(T)$ from this minimum gives a lower bound on separation.
 Speed variation is already included in the integral.
 
@@ -297,37 +297,37 @@ The optional `velocity_hull` contains **relative displacements in metres**, incl
 
 Let $r_0=p_A(0)-p_B(0)$ and let $u_i(t)$ denote the unit heading vector of aircraft $i$. Write $[L_i,U_i]$ for its speed interval. For fixed headings the relative velocities form the convex set
 
-$$
+```math
 V=\{s_Au_A-s_Bu_B : s_i\in[L_i,U_i],\ i=A,B\}.
-$$
+```
 
 Its four corners $v_j$ determine the set of all displacements over a lookahead period $T$.
 
-$$
-\{tv:0\le t\le T,\ v\in V\}=\operatorname{conv}\{0,Tv_1,Tv_2,Tv_3,Tv_4\}.
-$$
+```math
+\{tv:0\le t\le T,\ v\in V\}=\mathrm{conv}\{0,Tv_1,Tv_2,Tv_3,Tv_4\}.
+```
 
 The weights of the four terms $Tv_j$ in a convex combination sum to some $\lambda\in[0,1]$. For $\lambda>0$, normalising those weights gives a velocity in $V$ at time $\lambda T$. Conversely, scaling any convex combination of the corners by $t/T$ gives a point in this hull for $T>0$. At $T=0$ the only displacement is zero. Projecting $-r_0$ onto the hull gives the minimum separation as the distance from $-r_0$ to the hull.
 
-For a turn, let $b_i(t)=\int_0^t u_i(x)\,dx$. The [motion calculation](../geometric_safety/_motion.py) integrates the rotating heading up to turn completion and adds the straight displacement afterwards. At any fixed time the positions for constant speeds form the hull
+For a turn, let $`b_i(t)=\int_0^t u_i(x)\,dx`$. The [motion calculation](../geometric_safety/_motion.py) integrates the rotating heading up to turn completion and adds the straight displacement afterwards. At any fixed time the positions for constant speeds form the hull
 
-$$
+```math
 H(t)=\{r_0+s_A b_A(t)-s_B b_B(t) : s_i\in[L_i,U_i],\ i=A,B\}.
-$$
+```
 
 The four pairs of speed limits still determine the hull, even when it reduces to a segment or point. Let $d(t)$ be its distance from the origin. A point with fixed convex weights moves no faster than the fastest corner, so a speed bound $L$ for all four corners on $[a,b]$ gives $|d(t)-d(s)|\le L|t-s|$ on that interval. Adding the lower estimates from the endpoints gives
 
-$$
+```math
 d(t)\ge \frac{d(a)+d(b)-L(b-a)}{2}.
-$$
+```
 
 The sum of the maximum speeds is always a valid $L$. A tighter value follows from the squared relative speed $s_A^2+s_B^2-2s_A s_B\cos(\Delta h)$. Between turn completions the heading difference $\Delta h$ is linear, so it suffices to check each endpoint and any crossing of an odd multiple of $\pi$.
 
 If this bound is inconclusive, the [interval calculation](../geometric_safety/_intervals.py) tries directions from the closest points of the two endpoint hulls and their combined hull. For a fixed unit direction, the projection $q$ of a corner with projected velocity in $[m,M]$ satisfies
 
-$$
+```math
 q(t)\ge\max\{q(a)+m(t-a),\ q(b)-M(b-t)\}.
-$$
+```
 
 The minimum of the right-hand side occurs at an endpoint or where the two lines meet. A common lower bound for all four corners also holds for every convex combination. The solver applies the deviation allowance at the right endpoint since it is nondecreasing. If neither bound suffices, the solver bisects the interval. A sample below the required distance or an interval left unresolved at the subdivision limit prevents acceptance.
 
@@ -350,11 +350,9 @@ All quantities in this derivation use metres and seconds.
 Shift the executed speed profile left by $d$ and fill $[s,t]$ with $v_0$.
 Compare the actual displacement with this shifted profile $v$ on the nominal
 heading. Over $[0,s]$ only the turn rates differ. The remaining difference
-is $v_0\int_s^t (u(0)-u(r))\,dr$. Its norm is at most
+is $`v_0\int_s^t (u(0)-u(r))\,dr`$. Its norm is at most
 
-$$
-U\min(\omega d,\theta)\min(t,\tau+d).
-$$
+$`\displaystyle U\min(\omega d,\theta)\min(t,\tau+d).`$
 
 Indeed, the integration length is at most $\min(t,d)$ and the direction
 difference is at most $\min(\omega t,\theta)$. Their product is at most
@@ -364,17 +362,13 @@ limit preserves the bound.
 
 **Choosing a constant speed for each time $t$.** Put $a=\min(t,\tau)$
 and $\alpha=\omega a$. For $\theta\le\pi/2$, project the displacement
-onto $b=\int_0^t u(r)\,dr$. The speed matching this projection is an average
+onto $`b=\int_0^t u(r)\,dr`$. The speed matching this projection is an average
 with nonnegative weights $b\cdot u(r)$ and therefore belongs to $[L,U]$.
 Only the perpendicular component remains. The constant part $v_0 b$ has
 none. If $b$ makes angle $\gamma\in[0,\alpha]$ with the initial direction,
 the contribution up to $a$ has magnitude at most
 
-$$
-\frac{\delta}{\omega}\int_0^\alpha |\sin(z-\gamma)|\,dz
-=\frac{\delta}{\omega}(2-\cos\gamma-\cos(\alpha-\gamma))
-\le \frac{\delta}{\omega}(1-\cos\alpha).
-$$
+$`\displaystyle \frac{\delta}{\omega}\int_0^\alpha |\sin(z-\gamma)|\,dz =\frac{\delta}{\omega}(2-\cos\gamma-\cos(\alpha-\gamma)) \le \frac{\delta}{\omega}(1-\cos\alpha).`$
 
 The maximum occurs at either endpoint because $1-\cos z$ is convex on
 $[0,\pi/2]$.
@@ -384,9 +378,7 @@ $u(a)$ inside the displacement integral against $v-\bar v$, whose integral
 is zero. The straight leg then contributes nothing, even if the executed
 turn lasts longer. Integrating the chord length over the turn gives the bound
 
-$$
-\min(U-L,2\delta)\frac{4(1-\cos(\alpha/2))}{\omega}.
-$$
+$`\displaystyle \min(U-L,2\delta)\frac{4(1-\cos(\alpha/2))}{\omega}.`$
 
 **Allowing for the actual turn rate.** The rate allowance is
 $UE\theta\min(t,\tau/k)$ with $k=1-E$. Before $\tau$ the angular difference
@@ -401,13 +393,11 @@ Since $\tau+x\le\min(t,\tau/k)$, at least $UE\theta\tau/2$ remains.
 For $\theta\le\pi/2$, a slower turn can also leave up to $x$ seconds of
 speed variation on the nominal straight leg. Let $h=\theta/2$ and let
 $\beta\in[0,h]$ be the angle between $b$ and the final direction. The
-turn integral has length $c=\tau\operatorname{sinc}(h)\le\tau$ and points
+turn integral has length $`c=\tau\,\mathrm{sinc}(h)\le\tau`$ and points
 halfway through the sweep. Its component perpendicular to $b$ cancels that
 of the straight leg, so
 
-$$
-(t-\tau)\sin\beta=c\sin(h-\beta)\le\tau(h-\beta).
-$$
+$`\displaystyle (t-\tau)\sin\beta=c\sin(h-\beta)\le\tau(h-\beta).`$
 
 Adding $\tau\sin\beta\le\tau\beta$ gives $t\sin\beta\le\tau h$.
 Since $x\le E(\tau+x)\le Et$ and $|v-v_0|\le U$, the remaining transverse
